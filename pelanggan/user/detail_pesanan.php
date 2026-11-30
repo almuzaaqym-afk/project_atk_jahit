@@ -53,6 +53,21 @@ if (!$pesanan) {
     exit;
 }
 
+/* CEK STATUS PEMBAYARAN XENDIT UNTUK TOMBOL BAYAR ULANG */
+$payment_status_detail = '';
+$stmt_payment_detail = mysqli_prepare(
+    $conn,
+    "SELECT payment_status FROM pembayaran_xendit WHERE id_pesanan = ? LIMIT 1"
+);
+if ($stmt_payment_detail) {
+    mysqli_stmt_bind_param($stmt_payment_detail, "i", $id_pesanan);
+    mysqli_stmt_execute($stmt_payment_detail);
+    $result_payment_detail = mysqli_stmt_get_result($stmt_payment_detail);
+    $row_payment_detail = mysqli_fetch_assoc($result_payment_detail);
+    $payment_status_detail = strtoupper((string)($row_payment_detail['payment_status'] ?? ''));
+    mysqli_stmt_close($stmt_payment_detail);
+}
+
 /* DETAIL PRODUK */
 $detail_produk = [];
 $subtotal_pesanan = 0;
@@ -146,6 +161,8 @@ function classStatusDetail($status)
         .eyebrow{color:#627d98;font-size:12px;font-weight:700;letter-spacing:1px}
         .btn-back-order{display:inline-flex;justify-content:center;align-items:center;min-height:40px;padding:10px 16px;background:#eef1f5;color:#102a43;text-decoration:none;border-radius:8px;font-size:12px;font-weight:700;text-align:center}
         .btn-back-order:hover{background:#e3e8ed}
+        .btn-pay-order{display:inline-flex;justify-content:center;align-items:center;min-height:44px;padding:12px 20px;background:#087f5b;color:#fff;text-decoration:none;border-radius:9px;font-size:13px;font-weight:700;text-align:center;margin-top:12px;box-shadow:0 4px 10px rgba(8,127,91,.15)}
+        .btn-pay-order:hover{background:#066b4d}
         .detail-order-card{min-width:0;background:#fff;border:1px solid #e5e7eb;border-radius:14px;margin-bottom:20px;overflow:hidden}
         .detail-order-card-header{padding:20px 22px;border-bottom:1px solid #edf0f2}
         .detail-order-card-header h2{color:#102a43;margin:0;font-size:18px}
@@ -235,7 +252,7 @@ function classStatusDetail($status)
             .order-total-row{align-items:flex-start;gap:12px}
             .order-total-row span{font-size:13px}
             .order-total-row strong{font-size:19px}
-            .btn-back-order,.btn-location,.btn-chat-order{width:100%}
+            .btn-back-order,.btn-location,.btn-chat-order,.btn-pay-order{width:100%}
         }
     </style>
 </head>
@@ -298,6 +315,15 @@ function classStatusDetail($status)
                 <a href="https://maps.app.goo.gl/retvodNQKMfwRy7X7" target="_blank" rel="noopener noreferrer" class="btn-location">
                     📍 Buka Lokasi Toko di Google Maps
                 </a>
+
+                <?php if (
+                    $pesanan["status_pesanan"] === "Menunggu Pembayaran"
+                    && $payment_status_detail === "PENDING"
+                ): ?>
+                    <a href="pembayaran.php?order_id=<?= (int)$id_pesanan; ?>" class="btn-pay-order">
+                        💳 Bayar Sekarang
+                    </a>
+                <?php endif; ?>
 
                 <?php if (in_array($pesanan["status_pesanan"], ["Diproses", "Siap Diambil"], true)): ?>
                     <br>

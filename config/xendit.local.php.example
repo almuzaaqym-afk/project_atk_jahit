@@ -1,0 +1,7 @@
+<?php
+// Salin menjadi xendit.local.php dan isi dengan kredensial TEST MODE.
+// File xendit.local.php sudah masuk .gitignore.
+return [
+    'secret_api_key' => 'xnd_development_GANTI_DENGAN_SECRET_TEST_KEY',
+    'callback_token' => 'GANTI_DENGAN_WEBHOOK_CALLBACK_TOKEN',
+];

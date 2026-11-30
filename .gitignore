@@ -1,0 +1,4 @@
+# Local payment credentials
+/config/xendit.local.php
+/.env
+/.env.*
