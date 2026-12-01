@@ -16,9 +16,48 @@ $stmt=mysqli_prepare(
     "SELECT
         produk.id_produk,
         produk.nama_produk,
-        produk.harga,
-        produk.stok,
-        produk.gambar,
+        CASE
+            WHEN EXISTS (
+                SELECT 1 FROM produk_varian pv
+                WHERE pv.id_produk = produk.id_produk
+                  AND pv.status = 'Aktif'
+            ) THEN (
+                SELECT MIN(pv.harga) FROM produk_varian pv
+                WHERE pv.id_produk = produk.id_produk
+                  AND pv.status = 'Aktif'
+            )
+            ELSE produk.harga
+        END AS harga_min_tampil,
+        CASE
+            WHEN EXISTS (
+                SELECT 1 FROM produk_varian pv
+                WHERE pv.id_produk = produk.id_produk
+                  AND pv.status = 'Aktif'
+            ) THEN (
+                SELECT MAX(pv.harga) FROM produk_varian pv
+                WHERE pv.id_produk = produk.id_produk
+                  AND pv.status = 'Aktif'
+            )
+            ELSE produk.harga
+        END AS harga_max_tampil,
+        CASE
+            WHEN EXISTS (
+                SELECT 1 FROM produk_varian pv
+                WHERE pv.id_produk = produk.id_produk
+                  AND pv.status = 'Aktif'
+            ) THEN (
+                SELECT COALESCE(SUM(pv.stok), 0) FROM produk_varian pv
+                WHERE pv.id_produk = produk.id_produk
+                  AND pv.status = 'Aktif'
+            )
+            ELSE produk.stok
+        END AS stok_tampil,
+        EXISTS (
+            SELECT 1 FROM produk_varian pv
+            WHERE pv.id_produk = produk.id_produk
+              AND pv.status = 'Aktif'
+        ) AS memiliki_varian
+        ,produk.gambar,
         kategori.nama_kategori
      FROM favorit
      INNER JOIN produk
@@ -103,12 +142,15 @@ if($stmt){
                             </h2>
 
                             <p class="favorit-price">
-                                Rp <?= number_format((float)$item["harga"],0,",",".") ?>
+                                Rp <?= number_format((float)$item["harga_min_tampil"],0,",",".") ?>
+                                <?php if ((float)$item["harga_min_tampil"] !== (float)$item["harga_max_tampil"]): ?>
+                                    - Rp <?= number_format((float)$item["harga_max_tampil"],0,",",".") ?>
+                                <?php endif; ?>
                             </p>
 
-                            <p class="favorit-stock <?= (int)$item["stok"]>0?"tersedia":"habis" ?>">
-                                <?= (int)$item["stok"]>0
-                                    ?"Stok: ".(int)$item["stok"]
+                            <p class="favorit-stock <?= (int)$item["stok_tampil"]>0?"tersedia":"habis" ?>">
+                                <?= (int)$item["stok_tampil"]>0
+                                    ?"Stok: ".(int)$item["stok_tampil"]
                                     :"Stok habis" ?>
                             </p>
 

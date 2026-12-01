@@ -365,8 +365,20 @@ $rata_rating = $total_ulasan > 0
     ? $total_rating / $total_ulasan
     : 0;
 
+// Tentukan URL root aplikasi berdasarkan lokasi script yang sedang dibuka.
+// Halaman detail produk diakses langsung dari /pelanggan/pages/, sehingga
+// dua tingkat di atasnya adalah root project (baik localhost maupun hosting).
+$script_path = str_replace('\\', '/', $_SERVER["SCRIPT_NAME"] ?? "");
+$app_base_url = rtrim(
+    dirname(dirname(dirname($script_path))),
+    "/"
+);
+if ($app_base_url === ".") {
+    $app_base_url = "";
+}
+
 $gambar_default = !empty($item["gambar"])
-    ? "../../admin/assets/images/products/" . $item["gambar"]
+    ? $app_base_url . "/admin/assets/images/products/" . rawurlencode(basename($item["gambar"]))
     : "";
 
 ?>
@@ -382,7 +394,7 @@ $gambar_default = !empty($item["gambar"])
         - Toko ATK &amp; Alat Jahit
     </title>
 
-    <link rel="stylesheet" href="/project_atk_jahit/pelanggan/assets/css/pelanggan.css">
+    <link rel="stylesheet" href="<?= htmlspecialchars($app_base_url, ENT_QUOTES, "UTF-8"); ?>/pelanggan/assets/css/pelanggan.css">
 
     <style>
         .product-detail-card {
@@ -1526,7 +1538,10 @@ if ($is_logged_in) {
 ========================================================= */
 
 const idProduk = <?= $id_produk; ?>;
-const baseImagePath = "../../admin/assets/images/products/";
+const baseImagePath = <?= json_encode(
+    $app_base_url . "/admin/assets/images/products/",
+    JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT
+); ?>;
 
 let memilikiVarian = <?= $memiliki_varian ? "true" : "false"; ?>;
 

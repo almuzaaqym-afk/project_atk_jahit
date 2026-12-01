@@ -97,24 +97,33 @@ function uploadGambarVarian(
             return;
         }
 
+        // Ambil urutan gambar berikutnya secara terpisah agar kompatibel
+        // dengan MySQL/MariaDB pada shared hosting.
+        $stmtUrutan = mysqli_prepare(
+            $conn,
+            "SELECT COALESCE(MAX(urutan), 0) + 1 AS urutan_berikutnya
+             FROM produk_varian_gambar
+             WHERE id_varian = ?"
+        );
+
+        if (!$stmtUrutan) {
+            @unlink($path);
+            $error = "Gambar varian gagal disiapkan (urutan gambar).";
+            return;
+        }
+
+        mysqli_stmt_bind_param($stmtUrutan, "i", $id_varian);
+        mysqli_stmt_execute($stmtUrutan);
+        $resultUrutan = mysqli_stmt_get_result($stmtUrutan);
+        $dataUrutan = mysqli_fetch_assoc($resultUrutan);
+        $urutan = (int)($dataUrutan['urutan_berikutnya'] ?? 1);
+        mysqli_stmt_close($stmtUrutan);
+
         $stmt = mysqli_prepare(
             $conn,
             "INSERT INTO produk_varian_gambar
-            (
-                id_varian,
-                nama_gambar,
-                urutan
-            )
-            VALUES
-            (
-                ?,
-                ?,
-                (
-                    SELECT COALESCE(MAX(x.urutan), 0) + 1
-                    FROM produk_varian_gambar x
-                    WHERE x.id_varian = ?
-                )
-            )"
+                (id_varian, nama_gambar, urutan)
+             VALUES (?, ?, ?)"
         );
 
         if (!$stmt) {
@@ -128,7 +137,7 @@ function uploadGambarVarian(
             "isi",
             $id_varian,
             $nama,
-            $id_varian
+            $urutan
         );
 
         if (!mysqli_stmt_execute($stmt)) {
@@ -631,12 +640,53 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $varian_tersimpan[] = $id_varian;
                     $index_file = $varian['index'];
 
-                    /* GAMBAR VARIAN BARU */
+                    /* GAMBAR VARIAN: unggahan baru MENGGANTIKAN gambar lama */
                     if (
                         isset($_FILES['gambar_varian']) &&
                         isset($_FILES['gambar_varian']['name'][$index_file]) &&
                         is_array($_FILES['gambar_varian']['name'][$index_file])
                     ) {
+                        $ada_upload_baru = false;
+                        foreach ($_FILES['gambar_varian']['name'][$index_file] as $namaCalon) {
+                            if (trim((string)$namaCalon) !== '') {
+                                $ada_upload_baru = true;
+                                break;
+                            }
+                        }
+
+                        // Hanya hapus referensi gambar lama jika admin benar-benar memilih file baru.
+                        // File fisik lama baru dihapus setelah transaksi database berhasil.
+                        if ($ada_upload_baru) {
+                            $stmtGambarLama = mysqli_prepare(
+                                $conn,
+                                "SELECT nama_gambar FROM produk_varian_gambar WHERE id_varian = ?"
+                            );
+                            if (!$stmtGambarLama) {
+                                throw new Exception("Gagal membaca gambar varian lama.");
+                            }
+                            mysqli_stmt_bind_param($stmtGambarLama, "i", $id_varian);
+                            mysqli_stmt_execute($stmtGambarLama);
+                            $resGambarLama = mysqli_stmt_get_result($stmtGambarLama);
+                            while ($gambarLama = mysqli_fetch_assoc($resGambarLama)) {
+                                $hapus_gambar_varian_setelah_commit[] =
+                                    __DIR__ . "/../assets/images/products/variants/" . $gambarLama['nama_gambar'];
+                            }
+                            mysqli_stmt_close($stmtGambarLama);
+
+                            $stmtHapusGambarLama = mysqli_prepare(
+                                $conn,
+                                "DELETE FROM produk_varian_gambar WHERE id_varian = ?"
+                            );
+                            if (!$stmtHapusGambarLama) {
+                                throw new Exception("Gagal menyiapkan penggantian gambar varian.");
+                            }
+                            mysqli_stmt_bind_param($stmtHapusGambarLama, "i", $id_varian);
+                            if (!mysqli_stmt_execute($stmtHapusGambarLama)) {
+                                throw new Exception("Gambar varian lama gagal diganti.");
+                            }
+                            mysqli_stmt_close($stmtHapusGambarLama);
+                        }
+
                         $files_varian = [
                             'name' => [],
                             'type' => [],
@@ -1244,18 +1294,34 @@ $kategoriResult = mysqli_query(
         }
 
         .variant-images {
-            display: flex;
-            flex-wrap: wrap;
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(88px, 88px));
             gap: 10px;
+            align-items: start;
             margin-top: 10px;
+            max-width: 100%;
+        }
+
+        .variant-image-item {
+            width: 88px;
+            height: 88px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+            box-sizing: border-box;
+            border: 1px solid #dbe3ea;
+            border-radius: 8px;
+            background: #f8fafc;
         }
 
         .variant-image-item img {
-            width: 80px;
-            height: 80px;
-            object-fit: cover;
-            border-radius: 8px;
-            border: 1px solid #dbe3ea;
+            display: block;
+            width: 100%;
+            height: 100%;
+            max-width: 100%;
+            max-height: 100%;
+            object-fit: contain;
         }
 
         .variant-empty {
@@ -1586,10 +1652,9 @@ $kategoriResult = mysqli_query(
                                                         type="file"
                                                         name="gambar_varian[<?= $index; ?>][]"
                                                         accept=".jpg,.jpeg,.png,.webp"
-                                                        multiple
                                                     >
                                                     <span class="form-help">
-                                                        Maksimal 5 MB per gambar.
+                                                        Pilih 1 gambar. Gambar baru akan menggantikan gambar varian sebelumnya. Maksimal 5 MB.
                                                     </span>
                                                 </div>
 

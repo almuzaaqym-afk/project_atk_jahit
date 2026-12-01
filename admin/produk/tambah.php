@@ -88,24 +88,33 @@ function uploadGambarVarian(
             return;
         }
 
+        // Ambil urutan gambar berikutnya secara terpisah agar kompatibel
+        // dengan MySQL/MariaDB pada shared hosting.
+        $stmtUrutan = mysqli_prepare(
+            $conn,
+            "SELECT COALESCE(MAX(urutan), 0) + 1 AS urutan_berikutnya
+             FROM produk_varian_gambar
+             WHERE id_varian = ?"
+        );
+
+        if (!$stmtUrutan) {
+            @unlink($path);
+            $error = "Gambar varian gagal disiapkan (urutan gambar).";
+            return;
+        }
+
+        mysqli_stmt_bind_param($stmtUrutan, "i", $id_varian);
+        mysqli_stmt_execute($stmtUrutan);
+        $resultUrutan = mysqli_stmt_get_result($stmtUrutan);
+        $dataUrutan = mysqli_fetch_assoc($resultUrutan);
+        $urutan = (int)($dataUrutan['urutan_berikutnya'] ?? 1);
+        mysqli_stmt_close($stmtUrutan);
+
         $stmt = mysqli_prepare(
             $conn,
             "INSERT INTO produk_varian_gambar
-            (
-                id_varian,
-                nama_gambar,
-                urutan
-            )
-            VALUES
-            (
-                ?,
-                ?,
-                (
-                    SELECT COALESCE(MAX(x.urutan), 0) + 1
-                    FROM produk_varian_gambar x
-                    WHERE x.id_varian = ?
-                )
-            )"
+                (id_varian, nama_gambar, urutan)
+             VALUES (?, ?, ?)"
         );
 
         if (!$stmt) {
@@ -119,7 +128,7 @@ function uploadGambarVarian(
             "isi",
             $id_varian,
             $nama,
-            $id_varian
+            $urutan
         );
 
         if (!mysqli_stmt_execute($stmt)) {
@@ -1028,10 +1037,9 @@ $kategoriResult = mysqli_query(
                                                     type="file"
                                                     name="gambar_varian[<?= (int) $index; ?>][]"
                                                     accept=".jpg,.jpeg,.png,.webp"
-                                                    multiple
                                                 >
                                                 <span class="form-help">
-                                                    Bisa memilih beberapa gambar. Maksimal 5 MB per gambar.
+                                                    Pilih 1 gambar untuk varian ini. Maksimal 5 MB.
                                                 </span>
                                             </div>
 
@@ -1141,10 +1149,9 @@ $kategoriResult = mysqli_query(
                         type="file"
                         name="gambar_varian[${index}][]"
                         accept=".jpg,.jpeg,.png,.webp"
-                        multiple
                     >
                     <span class="form-help">
-                        Bisa memilih beberapa gambar. Maksimal 5 MB per gambar.
+                        Pilih 1 gambar untuk varian ini. Maksimal 5 MB.
                     </span>
                 </div>
 
