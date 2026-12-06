@@ -1,0 +1,39 @@
+<?php
+require_once __DIR__.'/includes/hak_akses.php';
+require_once __DIR__.'/../config/koneksi.php';
+if(!isset($_SESSION['id_admin'])){header('Location: login.php');exit;}
+cekAkses('pesanan');
+if(empty($_SESSION['csrf_pengiriman'])) $_SESSION['csrf_pengiriman']=bin2hex(random_bytes(24));
+$csrf=$_SESSION['csrf_pengiriman']; $msg=''; $error='';
+if($_SERVER['REQUEST_METHOD']==='POST'){
+ if(!hash_equals($csrf,(string)($_POST['csrf']??''))) $error='Sesi formulir tidak valid. Muat ulang halaman.';
+ elseif(isset($_POST['simpan_tarif'])){
+  foreach(($_POST['tarif']??[]) as $id=>$v){$id=(int)$id;$tarif=max(0,(float)$v);$aktif=(isset($_POST['aktif'][$id]) && $tarif>0)?1:0;$st=mysqli_prepare($conn,'UPDATE tarif_pengiriman_kelurahan SET tarif=?,aktif=? WHERE id_tarif=?');if(!$st){$error='Gagal menyiapkan tarif.';break;}mysqli_stmt_bind_param($st,'dii',$tarif,$aktif,$id);if(!mysqli_stmt_execute($st))$error='Gagal menyimpan tarif.';mysqli_stmt_close($st);}
+  if(!$error)$msg='Pengaturan tarif berhasil disimpan. Kelurahan dengan tarif Rp 0 otomatis tetap nonaktif.';
+ } elseif(isset($_POST['simpan_status_kurir'])){
+  $id=(int)($_POST['id_pesanan']??0);$status=trim((string)($_POST['status_pengiriman']??''));$resi=trim((string)($_POST['nomor_resi']??''));
+  $allowed=['Menunggu Pengiriman','Siap Dikirim','Dalam Pengiriman','Terkirim'];
+  if($id<=0||!in_array($status,$allowed,true))$error='Data status pengiriman tidak valid.';
+  else {
+   $st=mysqli_prepare($conn,"SELECT status_pengiriman,metode_pembayaran,status_pembayaran FROM pesanan WHERE id_pesanan=? AND metode_pengiriman='Kurir' FOR UPDATE");
+   mysqli_begin_transaction($conn);
+   try {
+    if(!$st)throw new Exception('Pesanan tidak ditemukan.');
+    mysqli_stmt_bind_param($st,'i',$id);mysqli_stmt_execute($st);$cur=mysqli_fetch_assoc(mysqli_stmt_get_result($st));mysqli_stmt_close($st);
+    if(!$cur)throw new Exception('Pesanan kurir tidak ditemukan.');
+    if(in_array($status,['Siap Dikirim','Dalam Pengiriman','Terkirim'],true) && $cur['metode_pembayaran']==='QRIS' && $cur['status_pembayaran']!=='Lunas') throw new Exception('Pesanan QRIS harus berstatus Lunas sebelum dikirim.');
+    $transitions=['Menunggu Pengiriman'=>['Menunggu Pengiriman','Siap Dikirim'],'Siap Dikirim'=>['Siap Dikirim','Dalam Pengiriman'],'Dalam Pengiriman'=>['Dalam Pengiriman','Terkirim'],'Terkirim'=>['Terkirim']];
+    if(!in_array($status,$transitions[$cur['status_pengiriman']]??[],true))throw new Exception('Urutan status pengiriman tidak valid.');
+    $st=mysqli_prepare($conn,"UPDATE pesanan SET status_pengiriman=?,nomor_resi=NULLIF(?,''),tanggal_dikirim=IF(?='Dalam Pengiriman',COALESCE(tanggal_dikirim,NOW()),tanggal_dikirim),status_pesanan=IF(?='Terkirim','Selesai',status_pesanan),status_pembayaran=IF(?='Terkirim' AND metode_pembayaran='COD','Lunas',status_pembayaran),tanggal_selesai=IF(?='Terkirim',NOW(),tanggal_selesai) WHERE id_pesanan=? AND metode_pengiriman='Kurir'");
+    mysqli_stmt_bind_param($st,'ssssssi',$status,$resi,$status,$status,$status,$status,$id);
+    if(!mysqli_stmt_execute($st))throw new Exception('Gagal memperbarui status pengiriman.');mysqli_stmt_close($st);mysqli_commit($conn);$msg='Status pengiriman berhasil diperbarui.';
+   }catch(Throwable $e){mysqli_rollback($conn);$error=$e->getMessage();}
+  }
+ }
+}
+$tarif=[];$q=mysqli_query($conn,"SELECT * FROM tarif_pengiriman_kelurahan ORDER BY FIELD(kelurahan,'Kramat Jati','Batu Ampar','Balekambang','Kampung Tengah','Cililitan','Cawang')");if($q)while($x=mysqli_fetch_assoc($q))$tarif[]=$x;
+$orders=[];$q=mysqli_query($conn,"SELECT id_pesanan,nomor_pesanan,tanggal_pesanan,total_harga,status_pesanan,status_pengiriman,status_pembayaran,kelurahan_pengiriman,alamat_pengiriman,metode_pembayaran,nomor_resi FROM pesanan WHERE metode_pengiriman='Kurir' ORDER BY id_pesanan DESC LIMIT 100");if($q)while($x=mysqli_fetch_assoc($q))$orders[]=$x;
+?>
+<!DOCTYPE html><html lang="id"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pengiriman - Ranita Jaya</title><link rel="stylesheet" href="assets/css/admin.css"><style>.delivery-wrap{padding:24px;max-width:1200px}.delivery-panel{background:#fff;border:1px solid #e1e7ec;border-radius:12px;padding:20px;margin:16px 0}.delivery-panel input,.delivery-panel select{padding:9px;border:1px solid #ccd5dc;border-radius:7px}.delivery-row{display:grid;grid-template-columns:1.2fr 1fr 100px;gap:12px;padding:12px 0;border-bottom:1px solid #edf0f2;align-items:center}.delivery-order{border:1px solid #e1e7ec;border-radius:10px;padding:15px;margin:12px 0;background:#fff}.delivery-order form{display:flex;flex-wrap:wrap;gap:9px;margin-top:12px}.notice{padding:12px;background:#eef8f2;border-radius:8px;margin:10px 0}.err{background:#fff0f0;color:#a12d2d}.muted{color:#66788a;font-size:13px}@media(max-width:650px){.delivery-row{grid-template-columns:1fr}.delivery-order form{display:grid}}</style></head><body><div class="admin-layout"><?php require_once __DIR__.'/includes/sidebar.php';?><main class="admin-main"><?php require_once __DIR__.'/includes/navbar.php';?><section class="admin-content"><div class="delivery-wrap"><h1>Manajemen Pengiriman</h1><p class="muted">Layanan kurir hanya untuk enam kelurahan di Kecamatan Kramat Jati, Jakarta Timur. Atur tarif sebelum mengaktifkan kelurahan.</p><?php if($msg):?><div class="notice"><?=htmlspecialchars($msg)?></div><?php endif;?><?php if($error):?><div class="notice err"><?=htmlspecialchars($error)?></div><?php endif;?>
+<section class="delivery-panel"><h2>Tarif Kurir per Kelurahan</h2><form method="post"><input type="hidden" name="csrf" value="<?=htmlspecialchars($csrf)?>"><input type="hidden" name="simpan_tarif" value="1"><?php foreach($tarif as $t):?><div class="delivery-row"><strong><?=htmlspecialchars($t['kelurahan'])?></strong><label>Tarif Rp <input type="number" min="0" step="500" name="tarif[<?=$t['id_tarif']?>]" value="<?=htmlspecialchars((string)$t['tarif'])?>" required></label><label><input type="checkbox" name="aktif[<?=$t['id_tarif']?>]" value="1" <?=$t['aktif']?'checked':''?>> Aktif</label></div><?php endforeach;?><p><button type="submit">Simpan Tarif</button></p></form></section>
+<section class="delivery-panel"><h2>Pesanan Kurir</h2><?php if(!$orders):?><p>Belum ada pesanan kurir.</p><?php else:foreach($orders as $o):?><article class="delivery-order"><strong><?=htmlspecialchars($o['nomor_pesanan'])?></strong><p class="muted"><?=htmlspecialchars($o['kelurahan_pengiriman']??'-')?> · <?=htmlspecialchars($o['alamat_pengiriman']??'-')?></p><p>Total Rp <?=number_format((float)$o['total_harga'],0,',','.')?> · <?=htmlspecialchars($o['metode_pembayaran'])?> (<?=htmlspecialchars($o['status_pembayaran'])?>)</p><p>Status pesanan: <?=htmlspecialchars($o['status_pesanan'])?> · Status pengiriman: <strong><?=htmlspecialchars($o['status_pengiriman'])?></strong></p><form method="post"><input type="hidden" name="csrf" value="<?=htmlspecialchars($csrf)?>"><input type="hidden" name="simpan_status_kurir" value="1"><input type="hidden" name="id_pesanan" value="<?=$o['id_pesanan']?>"><select name="status_pengiriman"><option value="Menunggu Pengiriman" <?=$o['status_pengiriman']==='Menunggu Pengiriman'?'selected':''?>>Menunggu Pengiriman</option><option value="Siap Dikirim" <?=$o['status_pengiriman']==='Siap Dikirim'?'selected':''?>>Siap Dikirim</option><option value="Dalam Pengiriman" <?=$o['status_pengiriman']==='Dalam Pengiriman'?'selected':''?>>Dalam Pengiriman</option><option value="Terkirim" <?=$o['status_pengiriman']==='Terkirim'?'selected':''?>>Terkirim</option></select><input name="nomor_resi" value="<?=htmlspecialchars($o['nomor_resi']??'')?>" placeholder="Nomor resi (opsional)"><button type="submit">Perbarui</button></form></article><?php endforeach;endif;?></section></div></section></main></div><script src="assets/js/admin.js"></script></body></html>

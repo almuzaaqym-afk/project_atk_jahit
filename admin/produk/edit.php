@@ -263,6 +263,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $deskripsi = trim($_POST['deskripsi'] ?? '');
     $memiliki_varian = ($_POST['memiliki_varian'] ?? 'tidak') === 'ya';
     $harga = (float)($_POST['harga'] ?? 0);
+    $lokasi_rak = $memiliki_varian ? '' : trim((string)($_POST['lokasi_rak'] ?? ''));
 
     $gambar_lama = $produk['gambar'];
     $gambar_baru = $gambar_lama;
@@ -304,6 +305,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             mysqli_stmt_close($stmt);
+        }
+    }
+
+    /* VALIDASI LOKASI / RAK PRODUK */
+    if ($error === '' && $lokasi_rak !== '') {
+        $stmtRak = mysqli_prepare(
+            $conn,
+            "SELECT kode_rak FROM lokasi_rak WHERE kode_rak = ? LIMIT 1"
+        );
+        if (!$stmtRak) {
+            $error = "Daftar lokasi/rak gagal diperiksa.";
+        } else {
+            mysqli_stmt_bind_param($stmtRak, "s", $lokasi_rak);
+            mysqli_stmt_execute($stmtRak);
+            $resultRak = mysqli_stmt_get_result($stmtRak);
+            if (!mysqli_fetch_assoc($resultRak)) {
+                $error = "Lokasi/rak yang dipilih tidak ditemukan. Silakan pilih rak yang tersedia.";
+            }
+            mysqli_stmt_close($stmtRak);
         }
     }
 
@@ -512,6 +532,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         nama_produk = ?,
                         deskripsi = ?,
                         harga = ?,
+                        lokasi_rak = NULLIF(?, ''),
                         gambar = ?
                      WHERE id_produk = ?"
                 );
@@ -521,16 +542,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new Exception("Produk gagal disiapkan.");
             }
 
-            mysqli_stmt_bind_param(
-                $stmt,
-                "issdsi",
-                $id_kategori,
-                $nama_produk,
-                $deskripsi,
-                $harga_produk,
-                $gambar_baru,
-                $id_produk
-            );
+            if ($memiliki_varian) {
+                mysqli_stmt_bind_param(
+                    $stmt,
+                    "issdsi",
+                    $id_kategori,
+                    $nama_produk,
+                    $deskripsi,
+                    $harga_produk,
+                    $gambar_baru,
+                    $id_produk
+                );
+            } else {
+                mysqli_stmt_bind_param(
+                    $stmt,
+                    "issdssi",
+                    $id_kategori,
+                    $nama_produk,
+                    $deskripsi,
+                    $harga_produk,
+                    $lokasi_rak,
+                    $gambar_baru,
+                    $id_produk
+                );
+            }
 
             if (!mysqli_stmt_execute($stmt)) {
                 throw new Exception(
@@ -1023,6 +1058,20 @@ $kategoriResult = mysqli_query(
      ORDER BY nama_kategori ASC"
 );
 
+$lokasiRakRows = [];
+$lokasiRakResult = mysqli_query(
+    $conn,
+    "SELECT kode_rak, nama_lokasi FROM lokasi_rak ORDER BY kode_rak ASC"
+);
+if ($lokasiRakResult) {
+    while ($rakRow = mysqli_fetch_assoc($lokasiRakResult)) {
+        $lokasiRakRows[] = $rakRow;
+    }
+}
+$lokasiRakTerpilih = $_SERVER['REQUEST_METHOD'] === 'POST'
+    ? trim((string)($_POST['lokasi_rak'] ?? ''))
+    : trim((string)($produk['lokasi_rak'] ?? ''));
+
 ?>
 
 <!DOCTYPE html>
@@ -1504,6 +1553,25 @@ $kategoriResult = mysqli_query(
                             </span>
                         </div>
 
+                        <div class="form-group <?= $memiliki_varian_tampil ? 'hidden' : ''; ?>" id="lokasi-rak-produk-group">
+                            <label for="lokasi_rak">Lokasi / Rak</label>
+                            <select id="lokasi_rak" name="lokasi_rak">
+                                <option value="">-- Pilih Lokasi Rak --</option>
+                                <?php foreach ($lokasiRakRows as $rak): ?>
+                                    <option value="<?= htmlspecialchars($rak['kode_rak'], ENT_QUOTES, 'UTF-8'); ?>"
+                                        <?= $lokasiRakTerpilih === $rak['kode_rak'] ? 'selected' : ''; ?>>
+                                        <?= htmlspecialchars($rak['kode_rak'] . ' - ' . $rak['nama_lokasi'], ENT_QUOTES, 'UTF-8'); ?>
+                                    </option>
+                                <?php endforeach; ?>
+                                <?php if ($lokasiRakTerpilih !== '' && !in_array($lokasiRakTerpilih, array_column($lokasiRakRows, 'kode_rak'), true)): ?>
+                                    <option value="<?= htmlspecialchars($lokasiRakTerpilih, ENT_QUOTES, 'UTF-8'); ?>" selected>
+                                        <?= htmlspecialchars($lokasiRakTerpilih . ' (lokasi lama)', ENT_QUOTES, 'UTF-8'); ?>
+                                    </option>
+                                <?php endif; ?>
+                            </select>
+                            <span class="form-help">Untuk produk tanpa varian. Lokasi setiap varian diatur melalui Gudang / Stok.</span>
+                        </div>
+
                         <div class="form-group">
                             <label>Stok Saat Ini</label>
                             <input
@@ -1718,15 +1786,18 @@ $kategoriResult = mysqli_query(
         const pilihan = document.getElementById('memiliki_varian').value;
         const variantSection = document.getElementById('variant-section');
         const hargaGroup = document.getElementById('harga-produk-group');
+        const lokasiGroup = document.getElementById('lokasi-rak-produk-group');
         const harga = document.getElementById('harga');
 
         if (pilihan === 'ya') {
             variantSection.classList.remove('hidden');
             hargaGroup.classList.add('hidden');
+            lokasiGroup.classList.add('hidden');
             harga.removeAttribute('required');
         } else {
             variantSection.classList.add('hidden');
             hargaGroup.classList.remove('hidden');
+            lokasiGroup.classList.remove('hidden');
             harga.setAttribute('required', 'required');
         }
     }

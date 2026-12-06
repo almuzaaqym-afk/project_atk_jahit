@@ -1,0 +1,13 @@
+<?php
+if (session_status() === PHP_SESSION_NONE) session_start();
+$is_login = isset($_SESSION["id_pelanggan"]);
+?>
+<!DOCTYPE html><html lang="id"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Detail Artikel - Ranita Jaya</title><link rel="stylesheet" href="/project_atk_jahit/pelanggan/assets/css/pelanggan.css"><style>
+.info-wrap{max-width:1100px;margin:38px auto;padding:0 18px;color:#263238}.info-hero{background:#f3f6f4;border-radius:16px;padding:30px;margin-bottom:22px}.info-hero h1{margin:0 0 8px}.info-card{background:#fff;border:1px solid #e5e9e7;border-radius:12px;padding:20px;margin:14px 0}.info-card h2,.info-card h3{margin-top:0}.info-card p,.info-card li{line-height:1.7}.info-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}.info-muted{color:#64736b;font-size:14px}.info-btn{display:inline-block;background:#236b4b;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none;border:0;cursor:pointer}.info-field{width:100%;padding:10px;border:1px solid #ccd5cf;border-radius:8px;margin:6px 0 14px;box-sizing:border-box} 
+</style></head><body>
+<?php if ($is_login) require_once __DIR__ . '/../user/includes/navbar.php'; else require_once __DIR__ . '/../guest/includes/navbar.php'; ?>
+<main class="info-wrap">
+<?php require_once __DIR__ . '/../../config/koneksi.php'; $id=(int)($_GET['id']??0); $artikel=null; if($id>0 && ($st=mysqli_prepare($conn,"SELECT judul,isi,tanggal_terbit,thumbnail FROM artikel WHERE id_artikel=? AND status='Terbit' AND tanggal_terbit<=NOW() LIMIT 1"))){mysqli_stmt_bind_param($st,'i',$id);mysqli_stmt_execute($st);$artikel=mysqli_fetch_assoc(mysqli_stmt_get_result($st));mysqli_stmt_close($st);} ?>
+<?php if(!$artikel): ?><section class="info-card"><h1>Artikel tidak ditemukan</h1><a href="blog.php">Kembali ke Blog</a></section><?php else: ?><article class="info-card"><p class="info-muted"><?= date('d F Y',strtotime($artikel['tanggal_terbit'])) ?></p><h1><?= htmlspecialchars($artikel['judul']) ?></h1><?php if($artikel['thumbnail']): ?><img src="/project_atk_jahit/uploads/blog/<?= rawurlencode(basename($artikel['thumbnail'])) ?>" alt="" style="max-width:100%;border-radius:10px"><?php endif; ?><div><?= nl2br(htmlspecialchars($artikel['isi'])) ?></div><p><a href="blog.php">← Kembali ke Blog</a></p></article><?php endif; ?></main>
+<?php if ($is_login) require_once __DIR__ . "/../user/includes/footer.php"; else require_once __DIR__ . "/../guest/includes/footer.php"; ?>
+</body></html>

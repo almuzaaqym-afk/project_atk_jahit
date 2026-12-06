@@ -73,7 +73,7 @@ try {
     // Proses hanya satu kali saat pembayaran masih menunggu, agar webhook duplikat aman.
     if ($oldStatus === 'PENDING' || $oldStatus === 'REQUIRES_ACTION') {
         if ($status === 'SUCCEEDED') {
-            $stmtOrder = mysqli_prepare($conn, "UPDATE pesanan SET status_pesanan = 'Diproses', catatan = CONCAT(COALESCE(catatan,''), ' Pembayaran QRIS Xendit berhasil dikonfirmasi.') WHERE id_pesanan = ?");
+            $stmtOrder = mysqli_prepare($conn, "UPDATE pesanan SET status_pesanan = 'Diproses', status_pembayaran='Lunas', catatan = CONCAT(COALESCE(catatan,''), ' Pembayaran QRIS Xendit berhasil dikonfirmasi.') WHERE id_pesanan = ?");
             mysqli_stmt_bind_param($stmtOrder, "i", $idPesanan);
             mysqli_stmt_execute($stmtOrder);
             mysqli_stmt_close($stmtOrder);
@@ -118,7 +118,7 @@ try {
                 mysqli_stmt_execute($stmtSync);
                 mysqli_stmt_close($stmtSync);
             }
-            $stmtCancel = mysqli_prepare($conn, "UPDATE pesanan SET status_pesanan = 'Dibatalkan', catatan = CONCAT(COALESCE(catatan,''), ' Pembayaran QRIS Xendit ', ?, '.') WHERE id_pesanan = ?");
+            $stmtCancel = mysqli_prepare($conn, "UPDATE pesanan SET status_pesanan = 'Dibatalkan', status_pembayaran='Dibatalkan', status_pengiriman='Dibatalkan', catatan = CONCAT(COALESCE(catatan,''), ' Pembayaran QRIS Xendit ', ?, '.') WHERE id_pesanan = ?");
             mysqli_stmt_bind_param($stmtCancel, "si", $status, $idPesanan);
             mysqli_stmt_execute($stmtCancel);
             mysqli_stmt_close($stmtCancel);

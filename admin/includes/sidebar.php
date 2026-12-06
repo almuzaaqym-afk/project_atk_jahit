@@ -216,6 +216,15 @@ if (tampilMenu('cs') && isset($conn) && $conn) {
                     </a>
                 <?php endif; ?>
 
+                <?php if (tampilMenu('pesanan')): ?>
+                    <a href="<?= $adminBase; ?>pengiriman.php" class="<?= menuActive(['pengiriman.php']); ?>" title="Manajemen Pengiriman"><span class="menu-icon">➜</span><span class="menu-text">Pengiriman & Tarif</span></a>
+                    <a href="<?= $adminBase; ?>rma/index.php" class="<?= menuActive(['rma/index.php']); ?>" title="Retur & Penukaran"><span class="menu-icon">↩</span><span class="menu-text">Retur / RMA</span></a>
+                <?php endif; ?>
+
+                <?php if (tampilMenu('voucher')): ?>
+                    <a href="<?= $adminBase; ?>blog/index.php" class="<?= menuActive(['blog/index.php','blog/form.php']); ?>" title="Blog"><span class="menu-icon">▤</span><span class="menu-text">Blog / Artikel</span></a>
+                <?php endif; ?>
+
                 <!-- VOUCHER -->
                 <?php if (tampilMenu('voucher')): ?>
                     <a

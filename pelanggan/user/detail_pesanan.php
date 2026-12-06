@@ -26,6 +26,15 @@ $stmt = mysqli_prepare(
         p.total_harga,
         p.status_pesanan,
         p.catatan,
+        p.metode_pengiriman,
+        p.metode_pembayaran,
+        p.kelurahan_pengiriman,
+        p.alamat_pengiriman,
+        p.ongkir,
+        p.status_pembayaran,
+        p.status_pengiriman,
+        p.nomor_resi,
+        p.batas_ambil,
         p.id_voucher,
         p.kode_voucher,
         p.diskon_voucher
@@ -65,6 +74,7 @@ if ($stmt_payment_detail) {
     $result_payment_detail = mysqli_stmt_get_result($stmt_payment_detail);
     $row_payment_detail = mysqli_fetch_assoc($result_payment_detail);
     $payment_status_detail = strtoupper((string)($row_payment_detail['payment_status'] ?? ''));
+if (($pesanan['metode_pembayaran'] ?? '') === 'COD') $payment_status_detail = strtoupper((string)($pesanan['status_pembayaran'] ?? 'BELUM DIBAYAR'));
     mysqli_stmt_close($stmt_payment_detail);
 }
 
@@ -82,6 +92,7 @@ $stmt = mysqli_prepare(
         dp.jumlah,
         dp.harga,
         dp.subtotal,
+        dp.catatan_produk,
         pr.nama_produk,
         pr.gambar,
         k.nama_kategori,
@@ -301,28 +312,35 @@ function classStatusDetail($status)
 
                 <div class="order-detail-item">
                     <span>Metode Pembayaran</span>
-                    <strong>QRIS</strong>
+                    <strong><?= htmlspecialchars($pesanan['metode_pembayaran'] ?? 'QRIS'); ?> — <?= htmlspecialchars($pesanan['status_pembayaran'] ?? ''); ?></strong>
                 </div>
             </div>
 
             <div class="pickup-box">
-                <h3>Pengambilan Pesanan</h3>
-                <p>
-                    Pesanan diambil langsung di toko setelah status berubah menjadi
-                    <strong>Siap Diambil</strong>. Pastikan status pesanan sudah sesuai sebelum datang ke toko.
-                </p>
-
-                <a href="https://maps.app.goo.gl/retvodNQKMfwRy7X7" target="_blank" rel="noopener noreferrer" class="btn-location">
-                    📍 Buka Lokasi Toko di Google Maps
-                </a>
+                <?php if (($pesanan['metode_pengiriman'] ?? 'Pickup') === 'Kurir'): ?>
+                    <h3>Informasi Pengiriman Kurir</h3>
+                    <p>Tujuan: <strong><?= htmlspecialchars($pesanan['kelurahan_pengiriman'] ?? '-'); ?></strong><br>Alamat: <?= nl2br(htmlspecialchars($pesanan['alamat_pengiriman'] ?? '-')); ?><br>Ongkir: <strong>Rp <?= number_format((float)($pesanan['ongkir'] ?? 0),0,',','.'); ?></strong><br>Status pengiriman: <strong><?= htmlspecialchars($pesanan['status_pengiriman'] ?? 'Menunggu Pengiriman'); ?></strong><?php if (!empty($pesanan['nomor_resi'])): ?><br>Nomor resi: <strong><?= htmlspecialchars($pesanan['nomor_resi']); ?></strong><?php endif; ?></p>
+                <?php else: ?>
+                    <h3>Pengambilan di Toko</h3>
+                    <p>Pesanan dapat diambil setelah status berubah menjadi <strong>Siap Diambil</strong>.</p>
+                    <a href="https://maps.app.goo.gl/retvodNQKMfwRy7X7" target="_blank" rel="noopener noreferrer" class="btn-location">📍 Buka Lokasi Toko di Google Maps</a>
+                    <?php if (($pesanan['metode_pembayaran'] ?? '') === 'COD' && ($pesanan['status_pembayaran'] ?? '') === 'Belum Dibayar'): ?>
+                    <p style="margin-top:10px;color:#8a5a00">COD Pickup harus diambil dan dibayar pada hari pemesanan. Batas pengambilan: <?= !empty($pesanan['batas_ambil']) ? date('d/m/Y H:i',strtotime($pesanan['batas_ambil'])) : 'hari ini'; ?>.</p>
+                    <?php endif; ?>
+                <?php endif; ?>
 
                 <?php if (
-                    $pesanan["status_pesanan"] === "Menunggu Pembayaran"
+                    ($pesanan["metode_pembayaran"] ?? 'QRIS') === 'QRIS'
+                    && $pesanan["status_pesanan"] === "Menunggu Pembayaran"
                     && $payment_status_detail === "PENDING"
                 ): ?>
                     <a href="pembayaran.php?order_id=<?= (int)$id_pesanan; ?>" class="btn-pay-order">
                         💳 Bayar Sekarang
                     </a>
+                <?php endif; ?>
+
+                <?php if ($pesanan["status_pesanan"] === "Selesai"): ?>
+                    <br><a href="retur.php" class="btn-chat-order">Ajukan Retur / Penukaran</a>
                 <?php endif; ?>
 
                 <?php if (in_array($pesanan["status_pesanan"], ["Diproses", "Siap Diambil"], true)): ?>
@@ -408,6 +426,9 @@ function classStatusDetail($status)
                             <small>Subtotal</small>
                             Rp <?= number_format($subtotal, 0, ",", "."); ?>
                         </div>
+                        <?php if (!empty($item["catatan_produk"])): ?>
+                            <p class="muted" style="grid-column:1/-1;margin:6px 0 0;font-size:12px">Catatan produk: <?= htmlspecialchars($item["catatan_produk"]); ?></p>
+                        <?php endif; ?>
                     </div>
                 <?php endforeach; ?>
 
@@ -442,6 +463,9 @@ function classStatusDetail($status)
                         </div>
                     <?php endif; ?>
 
+                    <?php if (($pesanan['metode_pengiriman'] ?? 'Pickup') === 'Kurir'): ?>
+                        <div class="order-summary-row"><span>Ongkos Kirim</span><strong>Rp <?= number_format((float)($pesanan['ongkir'] ?? 0), 0, ",", "."); ?></strong></div>
+                    <?php endif; ?>
                     <div class="order-total-box">
                         <div class="order-total-row">
                             <span>Total Pembayaran</span>

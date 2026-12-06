@@ -166,6 +166,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $deskripsi = trim($_POST['deskripsi'] ?? '');
     $memiliki_varian = ($_POST['memiliki_varian'] ?? 'tidak') === 'ya';
     $harga = (float) ($_POST['harga'] ?? 0);
+    // Rak produk tunggal dipilih di formulir produk. Rak tiap varian tetap
+    // dikelola terpisah melalui menu Gudang / Stok.
+    $lokasi_produk = $memiliki_varian ? '' : trim((string)($_POST['lokasi_rak'] ?? ''));
 
     $varian_data = [];
     $gambar = '';
@@ -202,6 +205,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             mysqli_stmt_close($stmt);
+        }
+    }
+
+    /* VALIDASI LOKASI / RAK PRODUK */
+    if ($error === '' && $lokasi_produk !== '') {
+        $stmtRak = mysqli_prepare(
+            $conn,
+            "SELECT kode_rak FROM lokasi_rak WHERE kode_rak = ? LIMIT 1"
+        );
+        if (!$stmtRak) {
+            $error = "Daftar lokasi/rak gagal diperiksa.";
+        } else {
+            mysqli_stmt_bind_param($stmtRak, "s", $lokasi_produk);
+            mysqli_stmt_execute($stmtRak);
+            $resultRak = mysqli_stmt_get_result($stmtRak);
+            if (!mysqli_fetch_assoc($resultRak)) {
+                $error = "Lokasi/rak yang dipilih tidak ditemukan. Silakan pilih rak yang tersedia.";
+            }
+            mysqli_stmt_close($stmtRak);
         }
     }
 
@@ -330,7 +352,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $harga_produk = $memiliki_varian ? 0 : $harga;
             $stok_produk = 0;
             $stok_minimum_produk = 0;
-            $lokasi_produk = '';
+            $lokasi_produk = $memiliki_varian ? '' : trim((string)($_POST['lokasi_rak'] ?? ''));
 
             /* INSERT PRODUK */
             $stmt = mysqli_prepare(
@@ -540,6 +562,11 @@ $kategoriResult = mysqli_query(
     "SELECT id_kategori, nama_kategori
      FROM kategori
      ORDER BY nama_kategori ASC"
+);
+
+$lokasiRakResult = mysqli_query(
+    $conn,
+    "SELECT kode_rak, nama_lokasi FROM lokasi_rak ORDER BY kode_rak ASC"
 );
 
 ?>
@@ -925,6 +952,22 @@ $kategoriResult = mysqli_query(
                             </span>
                         </div>
 
+                        <div class="form-group <?= (($_POST['memiliki_varian'] ?? 'tidak') === 'ya') ? 'hidden' : ''; ?>" id="lokasi-rak-group">
+                            <label for="lokasi_rak">Lokasi / Rak</label>
+                            <select id="lokasi_rak" name="lokasi_rak">
+                                <option value="">-- Pilih Lokasi Rak --</option>
+                                <?php if ($lokasiRakResult): ?>
+                                    <?php while ($rak = mysqli_fetch_assoc($lokasiRakResult)): ?>
+                                        <option value="<?= htmlspecialchars($rak['kode_rak'], ENT_QUOTES, 'UTF-8'); ?>"
+                                            <?= (($_POST['lokasi_rak'] ?? '') === $rak['kode_rak']) ? 'selected' : ''; ?>>
+                                            <?= htmlspecialchars($rak['kode_rak'] . ' - ' . $rak['nama_lokasi'], ENT_QUOTES, 'UTF-8'); ?>
+                                        </option>
+                                    <?php endwhile; ?>
+                                <?php endif; ?>
+                            </select>
+                            <span class="form-help">Untuk produk tanpa varian. Lokasi setiap varian diatur melalui Gudang / Stok.</span>
+                        </div>
+
                         <div class="form-group">
                             <label for="gambar">Gambar Produk</label>
                             <input
@@ -942,8 +985,9 @@ $kategoriResult = mysqli_query(
                             <strong>Informasi Stok</strong><br>
                             Stok produk tidak diatur pada halaman Tambah Produk.
                             Produk baru akan memiliki stok awal <strong>0</strong>.
-                            Pengaturan stok, stok minimum, dan lokasi/rak akan dilakukan
-                            melalui modul <strong>Gudang / Pengadaan Stok</strong>.
+                            Pengaturan stok dan stok minimum dilakukan melalui modul
+                            <strong>Gudang / Pengadaan Stok</strong>. Lokasi/rak produk tunggal dapat dipilih di atas;
+                            lokasi/rak per varian dikelola melalui Gudang / Stok.
                         </div>
 
                         <div class="form-group full">
@@ -1081,15 +1125,18 @@ $kategoriResult = mysqli_query(
         const pilihan = document.getElementById('memiliki_varian').value;
         const variantSection = document.getElementById('variant-section');
         const hargaGroup = document.getElementById('harga-produk-group');
+        const lokasiGroup = document.getElementById('lokasi-rak-group');
         const harga = document.getElementById('harga');
 
         if (pilihan === 'ya') {
             variantSection.classList.remove('hidden');
             hargaGroup.classList.add('hidden');
+            lokasiGroup.classList.add('hidden');
             harga.removeAttribute('required');
         } else {
             variantSection.classList.add('hidden');
             hargaGroup.classList.remove('hidden');
+            lokasiGroup.classList.remove('hidden');
             harga.setAttribute('required', 'required');
         }
     }

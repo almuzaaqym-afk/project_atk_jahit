@@ -193,15 +193,32 @@ if (empty($produk_checkout)) {
 /* =========================================================
    SIMPAN CHECKOUT ITEMS TERBARU
 ========================================================= */
-$_SESSION['checkout_items'] = array_map(function ($p) {
+$catatan_sebelumnya = $_SESSION['checkout_items'] ?? [];
+$_SESSION['checkout_items'] = array_map(function ($p, $index) use ($catatan_sebelumnya) {
     return [
         'id_produk' => (int)$p['id_produk'],
         'id_varian' => (int)$p['id_varian'],
         'nama_varian' => $p['nama_varian'] ?? '',
         'harga' => (float)$p['harga'],
-        'jumlah' => (int)$p['jumlah']
+        'jumlah' => (int)$p['jumlah'],
+        'catatan_produk' => (string)($_SESSION['catatan_checkout'][(int)$p['id_produk'] . ':' . (int)$p['id_varian']] ?? ($catatan_sebelumnya[$index]['catatan_produk'] ?? ''))
     ];
-}, $produk_checkout);
+}, $produk_checkout, array_keys($produk_checkout));
+
+/* SIMPAN CATATAN PER PRODUK */
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['simpan_catatan_produk'])) {
+    $idx = (int)($_POST['index_produk'] ?? -1);
+    $catatan = trim((string)($_POST['catatan_produk'] ?? ''));
+    if (isset($_SESSION['checkout_items'][$idx])) {
+        $item_note = $_SESSION['checkout_items'][$idx];
+        $note_key = (int)$item_note['id_produk'] . ':' . (int)($item_note['id_varian'] ?? 0);
+        $_SESSION['catatan_checkout'][$note_key] = mb_substr($catatan, 0, 500);
+        $_SESSION['checkout_items'][$idx]['catatan_produk'] = $_SESSION['catatan_checkout'][$note_key];
+    }
+    $redirect = $checkout_mode === 'keranjang' ? 'checkout.php?cart=1' : 'checkout.php';
+    header("Location: $redirect");
+    exit;
+}
 
 /* =========================================================
    HAPUS VOUCHER
@@ -384,7 +401,82 @@ if (is_array($voucher_data) && !empty($voucher_data['id_voucher'])) {
     }
 }
 
-$total_setelah_diskon = max(0, $total - $diskon_voucher);
+/* PILIHAN PENGIRIMAN DAN PEMBAYARAN */
+$kelurahan_kramat_jati = ['Kramat Jati','Batu Ampar','Balekambang','Kampung Tengah','Cililitan','Cawang'];
+$opsi_tarif_kelurahan = [];
+$q_tarif_kelurahan = mysqli_query($conn, "SELECT kelurahan, tarif FROM tarif_pengiriman_kelurahan WHERE aktif = 1 AND tarif > 0 AND kelurahan IN ('Kramat Jati','Batu Ampar','Balekambang','Kampung Tengah','Cililitan','Cawang') ORDER BY FIELD(kelurahan,'Kramat Jati','Batu Ampar','Balekambang','Kampung Tengah','Cililitan','Cawang')");
+if ($q_tarif_kelurahan) {
+    while ($row_tarif = mysqli_fetch_assoc($q_tarif_kelurahan)) $opsi_tarif_kelurahan[] = $row_tarif;
+}
+$checkout_delivery_error = '';
+$pengiriman_checkout = $_SESSION['pengiriman_checkout'] ?? [
+    'metode_pengiriman' => 'Pickup', 'metode_pembayaran' => 'QRIS',
+    'kelurahan' => '', 'alamat' => ''
+];
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['simpan_pengiriman'])) {
+    $pilih_pengiriman = (string)($_POST['metode_pengiriman'] ?? 'Pickup');
+    $pilih_pembayaran = (string)($_POST['metode_pembayaran'] ?? 'QRIS');
+    $pilih_kelurahan = trim((string)($_POST['kelurahan'] ?? ''));
+    $pilih_alamat = trim((string)($_POST['alamat_pengiriman'] ?? ''));
+    $ongkir_validasi = 0.0;
+    if (!in_array($pilih_pengiriman, ['Pickup', 'Kurir'], true)) {
+        $checkout_delivery_error = 'Metode pengiriman tidak valid.';
+    } elseif (!in_array($pilih_pembayaran, ['QRIS', 'COD'], true)) {
+        $checkout_delivery_error = 'Metode pembayaran tidak valid.';
+    } elseif ($pilih_pengiriman === 'Kurir') {
+        if (!in_array($pilih_kelurahan, $kelurahan_kramat_jati, true)) {
+            $checkout_delivery_error = 'Kurir hanya tersedia untuk enam kelurahan di Kecamatan Kramat Jati.';
+        } elseif ($pilih_alamat === '' || mb_strlen($pilih_alamat) < 10) {
+            $checkout_delivery_error = 'Alamat kurir harus diisi dengan lengkap.';
+        } else {
+            $st_tarif = mysqli_prepare($conn, "SELECT tarif FROM tarif_pengiriman_kelurahan WHERE kelurahan = ? AND aktif = 1 AND tarif > 0 LIMIT 1");
+            if ($st_tarif) {
+                mysqli_stmt_bind_param($st_tarif, 's', $pilih_kelurahan);
+                mysqli_stmt_execute($st_tarif);
+                $hasil_tarif = mysqli_fetch_assoc(mysqli_stmt_get_result($st_tarif));
+                mysqli_stmt_close($st_tarif);
+            } else $hasil_tarif = null;
+            if (!$hasil_tarif) $checkout_delivery_error = 'Kelurahan belum tersedia untuk layanan kurir. Silakan pilih kelurahan yang aktif.';
+            else $ongkir_validasi = (float)$hasil_tarif['tarif'];
+        }
+    } else {
+        $pilih_kelurahan = '';
+        $pilih_alamat = '';
+    }
+    if ($checkout_delivery_error === '') {
+        $_SESSION['pengiriman_checkout'] = [
+            'metode_pengiriman' => $pilih_pengiriman,
+            'metode_pembayaran' => $pilih_pembayaran,
+            'kelurahan' => $pilih_kelurahan,
+            'alamat' => $pilih_alamat,
+            'ongkir' => $ongkir_validasi
+        ];
+        header('Location: pembayaran.php');
+        exit;
+    }
+    $pengiriman_checkout = [
+        'metode_pengiriman' => $pilih_pengiriman,
+        'metode_pembayaran' => $pilih_pembayaran,
+        'kelurahan' => $pilih_kelurahan,
+        'alamat' => $pilih_alamat
+    ];
+}
+$metode_pengiriman_checkout = $pengiriman_checkout['metode_pengiriman'] ?? 'Pickup';
+$metode_pembayaran_checkout = $pengiriman_checkout['metode_pembayaran'] ?? 'QRIS';
+$kelurahan_checkout = $pengiriman_checkout['kelurahan'] ?? '';
+$alamat_checkout = $pengiriman_checkout['alamat'] ?? '';
+$ongkir_checkout = (float)($pengiriman_checkout['ongkir'] ?? 0);
+if ($metode_pengiriman_checkout === 'Kurir') {
+    $st_rate_view = mysqli_prepare($conn, "SELECT tarif FROM tarif_pengiriman_kelurahan WHERE kelurahan = ? AND aktif = 1 AND tarif > 0 LIMIT 1");
+    if ($st_rate_view) {
+        mysqli_stmt_bind_param($st_rate_view, 's', $kelurahan_checkout);
+        mysqli_stmt_execute($st_rate_view);
+        $rate_view = mysqli_fetch_assoc(mysqli_stmt_get_result($st_rate_view));
+        mysqli_stmt_close($st_rate_view);
+        $ongkir_checkout = $rate_view ? (float)$rate_view['tarif'] : 0;
+    }
+}
+$total_setelah_diskon = max(0, $total - $diskon_voucher) + $ongkir_checkout;
 $jumlah_total_produk = 0;
 
 foreach ($produk_checkout as $produk) {
@@ -551,7 +643,7 @@ $back_url = ($checkout_mode === 'langsung' && count($produk_checkout) === 1)
                     </div>
                 </div>
 
-                <?php foreach ($produk_checkout as $produk): ?>
+                <?php foreach ($produk_checkout as $index_produk => $produk): ?>
                     <div class="checkout-product">
                         <div class="checkout-product-image">
                             <?php if (!empty($produk['gambar_checkout'])): ?>
@@ -603,6 +695,12 @@ $back_url = ($checkout_mode === 'langsung' && count($produk_checkout) === 1)
                             <small>Subtotal</small>
                             <strong>Rp <?= number_format($produk['subtotal'], 0, ',', '.'); ?></strong>
                         </div>
+                        <form method="POST" class="item-note-form" style="grid-column:1/-1;padding-top:12px;border-top:1px dashed #e5e9ed">
+                            <label style="display:block;color:#486581;font-size:12px;font-weight:600;margin-bottom:6px">Catatan untuk produk ini (opsional)</label>
+                            <textarea name="catatan_produk" maxlength="500" rows="2" placeholder="Contoh: warna tertentu, ukuran, atau permintaan khusus" style="width:100%;padding:10px;border:1px solid #d9e2ec;border-radius:8px;font:inherit;font-size:12px;resize:vertical"><?= htmlspecialchars($_SESSION['catatan_checkout'][(int)$produk['id_produk'] . ':' . (int)$produk['id_varian']] ?? ($produk['catatan_produk'] ?? '')); ?></textarea>
+                            <input type="hidden" name="index_produk" value="<?= (int)$index_produk; ?>">
+                            <button type="submit" name="simpan_catatan_produk" style="margin-top:7px;padding:7px 12px;border:0;border-radius:7px;background:#102a43;color:#fff;font-size:11px;cursor:pointer">Simpan catatan</button>
+                        </form>
                     </div>
                 <?php endforeach; ?>
 
@@ -673,13 +771,31 @@ $back_url = ($checkout_mode === 'langsung' && count($produk_checkout) === 1)
                     </div>
                 <?php endif; ?>
 
-                <div class="summary-row">
-                    <span>Pengambilan</span>
-                    <strong class="pickup-text">Pickup di Toko</strong>
-                </div>
-
                 <div class="summary-divider"></div>
-
+                <form method="POST" class="delivery-choice-form" style="padding:15px;background:#f7f9fb;border:1px solid #e5e9ed;border-radius:10px;margin:12px 0">
+                    <strong style="display:block;color:#102a43;margin-bottom:10px">Metode Pengiriman</strong>
+                    <label style="display:block;margin:8px 0;color:#486581;font-size:13px"><input type="radio" name="metode_pengiriman" value="Pickup" <?= $metode_pengiriman_checkout === 'Pickup' ? 'checked' : ''; ?>> Pickup di Toko</label>
+                    <label style="display:block;margin:8px 0;color:#486581;font-size:13px"><input type="radio" name="metode_pengiriman" value="Kurir" <?= $metode_pengiriman_checkout === 'Kurir' ? 'checked' : ''; ?>> Kurir (Kecamatan Kramat Jati)</label>
+                    <div id="alamatKurirBox" style="<?= $metode_pengiriman_checkout === 'Kurir' ? '' : 'display:none;'; ?>margin-top:10px">
+                        <label style="display:block;font-size:12px;color:#486581;margin:8px 0 4px">Kelurahan tujuan</label>
+                        <select name="kelurahan" style="width:100%;padding:10px;border:1px solid #d9e2ec;border-radius:7px">
+                            <option value="">Pilih kelurahan</option>
+                            <?php foreach ($opsi_tarif_kelurahan as $rate): ?><option value="<?= htmlspecialchars($rate['kelurahan']); ?>" <?= $kelurahan_checkout === $rate['kelurahan'] ? 'selected' : ''; ?>><?= htmlspecialchars($rate['kelurahan']); ?> — Rp <?= number_format((float)$rate['tarif'],0,',','.'); ?></option><?php endforeach; ?>
+                        </select>
+                        <label style="display:block;font-size:12px;color:#486581;margin:8px 0 4px">Alamat lengkap</label>
+                        <textarea name="alamat_pengiriman" rows="3" maxlength="1000" placeholder="Nama jalan, nomor rumah, RT/RW, patokan" style="width:100%;padding:10px;border:1px solid #d9e2ec;border-radius:7px"><?= htmlspecialchars($alamat_checkout); ?></textarea>
+                        <?php if (!$opsi_tarif_kelurahan): ?><small style="color:#b42318">Layanan kurir belum aktif. Admin perlu mengatur tarif kelurahan terlebih dahulu.</small><?php endif; ?>
+                    </div>
+                    <strong style="display:block;color:#102a43;margin:14px 0 8px">Metode Pembayaran</strong>
+                    <label style="display:block;margin:8px 0;color:#486581;font-size:13px"><input type="radio" name="metode_pembayaran" value="QRIS" <?= $metode_pembayaran_checkout === 'QRIS' ? 'checked' : ''; ?>> QRIS Xendit</label>
+                    <label style="display:block;margin:8px 0;color:#486581;font-size:13px"><input type="radio" name="metode_pembayaran" value="COD" <?= $metode_pembayaran_checkout === 'COD' ? 'checked' : ''; ?>> COD (Bayar di tempat)</label>
+                    <div id="codPickupNotice" style="<?= ($metode_pengiriman_checkout === 'Pickup' && $metode_pembayaran_checkout === 'COD') ? '' : 'display:none;'; ?>background:#fff7e6;color:#8a5a00;padding:10px;border-radius:7px;font-size:11px;line-height:1.6;margin-top:10px">COD Pickup wajib diambil dan dibayar pada hari pemesanan. Jika tidak diambil sampai akhir hari, pesanan akan dibatalkan otomatis.</div>
+                    <div id="codCourierNotice" style="<?= ($metode_pengiriman_checkout === 'Kurir' && $metode_pembayaran_checkout === 'COD') ? '' : 'display:none;'; ?>background:#eef8f2;color:#276749;padding:10px;border-radius:7px;font-size:11px;line-height:1.6;margin-top:10px">COD Kurir dibayar langsung kepada kurir saat pesanan diterima.</div>
+                    <?php if ($checkout_delivery_error !== ''): ?><p style="color:#b42318;font-size:12px;margin:8px 0"><?= htmlspecialchars($checkout_delivery_error); ?></p><?php endif; ?>
+                    <button type="submit" name="simpan_pengiriman" value="1" class="checkout-payment-button" style="width:100%;border:0;cursor:pointer;margin-top:14px">Simpan pilihan &amp; lanjut <span>→</span></button>
+                </form>
+                <div class="summary-row"><span>Pengiriman</span><strong><?= $metode_pengiriman_checkout === 'Kurir' ? 'Kurir — '.htmlspecialchars($kelurahan_checkout ?: 'Pilih Kelurahan') : 'Pickup di Toko'; ?></strong></div>
+                <?php if ($metode_pengiriman_checkout === 'Kurir'): ?><div class="summary-row"><span>Ongkir</span><strong>Rp <?= number_format($ongkir_checkout,0,',','.'); ?></strong></div><?php endif; ?>
                 <div class="summary-total">
                     <div>
                         <span>Total Pembayaran</span>
@@ -700,15 +816,29 @@ $back_url = ($checkout_mode === 'langsung' && count($produk_checkout) === 1)
                     </div>
                 </div>
 
-                <a href="pembayaran.php" class="checkout-payment-button">
-                    Lanjut Pembayaran <span>→</span>
-                </a>
                 <a href="<?= htmlspecialchars($back_url); ?>" class="checkout-cancel">Kembali</a>
             </aside>
         </div>
     </section>
 </main>
 
+<script>
+(function(){
+ const deliveryRadios=document.querySelectorAll('input[name="metode_pengiriman"]');
+ const payRadios=document.querySelectorAll('input[name="metode_pembayaran"]');
+ const addressBox=document.getElementById('alamatKurirBox');
+ const pickupNotice=document.getElementById('codPickupNotice');
+ const courierNotice=document.getElementById('codCourierNotice');
+ function update(){
+  const delivery=document.querySelector('input[name="metode_pengiriman"]:checked')?.value||'Pickup';
+  const payment=document.querySelector('input[name="metode_pembayaran"]:checked')?.value||'QRIS';
+  if(addressBox) addressBox.style.display=delivery==='Kurir'?'block':'none';
+  if(pickupNotice) pickupNotice.style.display=(delivery==='Pickup'&&payment==='COD')?'block':'none';
+  if(courierNotice) courierNotice.style.display=(delivery==='Kurir'&&payment==='COD')?'block':'none';
+ }
+ deliveryRadios.forEach(x=>x.addEventListener('change',update)); payRadios.forEach(x=>x.addEventListener('change',update));
+})();
+</script>
 <?php require_once __DIR__ . "/includes/footer.php"; ?>
 </body>
 </html>

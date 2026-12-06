@@ -1,0 +1,13 @@
+<?php
+if (session_status() === PHP_SESSION_NONE) session_start();
+$is_login = isset($_SESSION["id_pelanggan"]);
+?>
+<!DOCTYPE html><html lang="id"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Blog & Berita - Ranita Jaya</title><link rel="stylesheet" href="/project_atk_jahit/pelanggan/assets/css/pelanggan.css"><style>
+.info-wrap{max-width:1100px;margin:38px auto;padding:0 18px;color:#263238}.info-hero{background:#f3f6f4;border-radius:16px;padding:30px;margin-bottom:22px}.info-hero h1{margin:0 0 8px}.info-card{background:#fff;border:1px solid #e5e9e7;border-radius:12px;padding:20px;margin:14px 0}.info-card h2,.info-card h3{margin-top:0}.info-card p,.info-card li{line-height:1.7}.info-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}.info-muted{color:#64736b;font-size:14px}.info-btn{display:inline-block;background:#236b4b;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none;border:0;cursor:pointer}.info-field{width:100%;padding:10px;border:1px solid #ccd5cf;border-radius:8px;margin:6px 0 14px;box-sizing:border-box} 
+</style></head><body>
+<?php if ($is_login) require_once __DIR__ . '/../user/includes/navbar.php'; else require_once __DIR__ . '/../guest/includes/navbar.php'; ?>
+<main class="info-wrap">
+<?php require_once __DIR__ . '/../../config/koneksi.php'; $articles=[]; if($rs=mysqli_query($conn,"SELECT id_artikel,judul,ringkasan,thumbnail,tanggal_terbit FROM artikel WHERE status='Terbit' AND tanggal_terbit<=NOW() ORDER BY tanggal_terbit DESC")){while($x=mysqli_fetch_assoc($rs))$articles[]=$x;} ?>
+<section class="info-hero"><h1>Blog &amp; Informasi</h1><p>Informasi dan artikel seputar kebutuhan alat tulis dan perlengkapan jahit.</p></section><div class="info-grid"><?php if(!$articles): ?><div class="info-card"><p>Artikel belum tersedia. Silakan kunjungi kembali halaman ini.</p></div><?php else: foreach($articles as $a): ?><article class="info-card"><?php if($a['thumbnail']): ?><img src="/project_atk_jahit/uploads/blog/<?= rawurlencode(basename($a['thumbnail'])) ?>" alt="" style="width:100%;max-height:190px;object-fit:cover;border-radius:8px"><?php endif; ?><p class="info-muted"><?= date('d F Y',strtotime($a['tanggal_terbit'])) ?></p><h2><?= htmlspecialchars($a['judul']) ?></h2><p><?= nl2br(htmlspecialchars($a['ringkasan'])) ?></p><a class="info-btn" href="artikel.php?id=<?= (int)$a['id_artikel'] ?>">Baca artikel</a></article><?php endforeach; endif; ?></div></main>
+<?php if ($is_login) require_once __DIR__ . "/../user/includes/footer.php"; else require_once __DIR__ . "/../guest/includes/footer.php"; ?>
+</body></html>

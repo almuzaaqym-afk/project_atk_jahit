@@ -46,6 +46,15 @@ $stmt = mysqli_prepare(
         p.total_harga,
         p.status_pesanan,
         p.bukti_pembayaran,
+        p.metode_pengiriman,
+        p.metode_pembayaran,
+        p.status_pembayaran,
+        p.status_pengiriman,
+        p.kelurahan_pengiriman,
+        p.alamat_pengiriman,
+        p.ongkir,
+        p.nomor_resi,
+        p.batas_ambil,
         p.id_pelanggan,
         pl.nama
      FROM pesanan p
@@ -77,6 +86,7 @@ $stmt = mysqli_prepare(
         dp.id_produk,
         dp.id_varian,
         dp.nama_varian,
+        dp.catatan_produk,
         dp.jumlah,
         COALESCE(dp.harga, pv.harga, pr.harga) AS harga,
         pr.nama_produk,
@@ -91,6 +101,8 @@ $stmt = mysqli_prepare(
             ORDER BY pvg.urutan ASC, pvg.id_gambar_varian ASC
             LIMIT 1
         ) AS gambar_varian,
+        pv.lokasi_rak AS kode_rak_varian,
+        pr.lokasi_rak AS kode_rak_produk,
         lv.nama_lokasi AS nama_lokasi_varian,
         lv.keterangan AS keterangan_lokasi_varian,
         lp.nama_lokasi AS nama_lokasi_produk,
@@ -781,6 +793,13 @@ function classStatusDetail($status)
                                                 (string)($item['nama_varian'] ?? $item['nama_varian_data'] ?? '')
                                             );
 
+                                            // Produk varian menggunakan lokasi pada baris variannya.
+                                            // Produk biasa menggunakan lokasi pada tabel produk.
+                                            // Kode rak tetap ditampilkan jika data master lokasi tidak ditemukan.
+                                            $kodeRak = $isVarian
+                                                ? trim((string)($item['kode_rak_varian'] ?? ''))
+                                                : trim((string)($item['kode_rak_produk'] ?? ''));
+
                                             $namaLokasi = $isVarian
                                                 ? trim((string)($item['nama_lokasi_varian'] ?? ''))
                                                 : trim((string)($item['nama_lokasi_produk'] ?? ''));
@@ -788,6 +807,16 @@ function classStatusDetail($status)
                                             $keteranganLokasi = $isVarian
                                                 ? trim((string)($item['keterangan_lokasi_varian'] ?? ''))
                                                 : trim((string)($item['keterangan_lokasi_produk'] ?? ''));
+
+                                            // Jika rak varian belum diisi, gunakan rak produk sebagai fallback
+                                            // (berguna untuk produk lama yang memakai satu rak bersama).
+                                            if ($isVarian && $kodeRak === '' && $namaLokasi === '') {
+                                                $kodeRak = trim((string)($item['kode_rak_produk'] ?? ''));
+                                                $namaLokasi = trim((string)($item['nama_lokasi_produk'] ?? ''));
+                                                $keteranganLokasi = trim((string)($item['keterangan_lokasi_produk'] ?? ''));
+                                            }
+
+                                            $lokasiUntukDitampilkan = $namaLokasi !== '' ? $namaLokasi : $kodeRak;
 
                                             $gambarProduk = $isVarian && !empty($item['gambar_varian'])
                                                 ? $item['gambar_varian']
@@ -835,6 +864,9 @@ function classStatusDetail($status)
                                                                 </span>
 
                                                             <?php endif; ?>
+                                                            <?php if (!empty($item['catatan_produk'])): ?>
+                                                                <span style="display:block;margin-top:6px;color:#486581;font-size:11px;white-space:normal">Catatan: <?= htmlspecialchars($item['catatan_produk']); ?></span>
+                                                            <?php endif; ?>
 
                                                         </div>
 
@@ -858,24 +890,28 @@ function classStatusDetail($status)
 
                                                     <div class="lokasi-produk">
 
-                                                        <?php if ($namaLokasi !== ''): ?>
+                                                        <?php if ($lokasiUntukDitampilkan !== ''): ?>
 
                                                             <strong>
-                                                                <?= htmlspecialchars($namaLokasi); ?>
+                                                                Rak: <?= htmlspecialchars($lokasiUntukDitampilkan, ENT_QUOTES, 'UTF-8'); ?>
                                                             </strong>
 
-                                                            <?php if ($keteranganLokasi !== ''): ?>
-
+                                                            <?php if ($kodeRak !== '' && $kodeRak !== $lokasiUntukDitampilkan): ?>
                                                                 <small>
-                                                                    <?= htmlspecialchars($keteranganLokasi); ?>
+                                                                    Kode rak: <?= htmlspecialchars($kodeRak, ENT_QUOTES, 'UTF-8'); ?>
                                                                 </small>
+                                                            <?php endif; ?>
 
+                                                            <?php if ($keteranganLokasi !== ''): ?>
+                                                                <small>
+                                                                    <?= htmlspecialchars($keteranganLokasi, ENT_QUOTES, 'UTF-8'); ?>
+                                                                </small>
                                                             <?php endif; ?>
 
                                                         <?php else: ?>
 
                                                             <span class="belum-ada">
-                                                                Lokasi belum ditentukan.
+                                                                Rak belum diatur. Atur melalui menu Persediaan / Stok.
                                                             </span>
 
                                                         <?php endif; ?>
@@ -932,9 +968,25 @@ function classStatusDetail($status)
 
                     </div>
 
+                    <div class="detail-card" style="margin-top:18px">
+                        <div class="detail-card-header"><h2>Informasi Pembayaran & Pengiriman</h2></div>
+                        <div class="detail-card-body">
+                            <p><strong>Metode bayar:</strong> <?= htmlspecialchars($pesanan['metode_pembayaran'] ?? 'QRIS'); ?> (<?= htmlspecialchars($pesanan['status_pembayaran'] ?? '-'); ?>)</p>
+                            <p><strong>Metode kirim:</strong> <?= htmlspecialchars($pesanan['metode_pengiriman'] ?? 'Pickup'); ?></p>
+                            <?php if (($pesanan['metode_pengiriman'] ?? 'Pickup') === 'Kurir'): ?>
+                                <p><strong>Tujuan:</strong> <?= htmlspecialchars($pesanan['kelurahan_pengiriman'] ?? '-'); ?> — <?= nl2br(htmlspecialchars($pesanan['alamat_pengiriman'] ?? '-')); ?></p>
+                                <p><strong>Ongkir:</strong> Rp <?= number_format((float)($pesanan['ongkir'] ?? 0),0,',','.'); ?></p>
+                                <p><strong>Status kurir:</strong> <?= htmlspecialchars($pesanan['status_pengiriman'] ?? '-'); ?> | <strong>Resi:</strong> <?= htmlspecialchars($pesanan['nomor_resi'] ?? '-'); ?></p>
+                                <p><a href="../pengiriman.php">Buka Manajemen Pengiriman</a></p>
+                            <?php else: ?>
+                                <p><strong>Batas COD pickup:</strong> <?= !empty($pesanan['batas_ambil']) ? date('d/m/Y H:i',strtotime($pesanan['batas_ambil'])) : '-'; ?></p>
+                            <?php endif; ?>
+                        </div>
+                    </div>
+
                     <!-- AKSI PESANAN: DIPROSES -->
 
-                    <?php if ($pesanan['status_pesanan'] === 'Diproses'): ?>
+                    <?php if ($pesanan['status_pesanan'] === 'Diproses' && ($pesanan['metode_pengiriman'] ?? 'Pickup') !== 'Kurir'): ?>
 
                         <div class="detail-card status-action-card">
 
@@ -997,7 +1049,7 @@ function classStatusDetail($status)
 
                     <!-- AKSI PESANAN: SIAP DIAMBIL -->
 
-                    <?php elseif ($pesanan['status_pesanan'] === 'Siap Diambil'): ?>
+                    <?php elseif ($pesanan['status_pesanan'] === 'Siap Diambil' && ($pesanan['metode_pengiriman'] ?? 'Pickup') !== 'Kurir'): ?>
 
                         <div class="detail-card status-action-card">
 

@@ -93,7 +93,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['konfirmasi_pembayaran
                     'nama_varian' => $varian['nama_varian'],
                     'jumlah' => $jumlah,
                     'harga' => $harga,
-                    'subtotal' => $subtotal
+                    'subtotal' => $subtotal,
+                    'catatan_produk' => mb_substr(trim((string)($item['catatan_produk'] ?? '')), 0, 500)
                 ];
                 $subtotal_pesanan += $subtotal;
                 $produk_varian_sync[$id_produk] = true;
@@ -128,7 +129,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['konfirmasi_pembayaran
                     'nama_varian' => '',
                     'jumlah' => $jumlah,
                     'harga' => $harga,
-                    'subtotal' => $subtotal
+                    'subtotal' => $subtotal,
+                    'catatan_produk' => mb_substr(trim((string)($item['catatan_produk'] ?? '')), 0, 500)
                 ];
                 $subtotal_pesanan += $subtotal;
             }
@@ -201,38 +203,61 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['konfirmasi_pembayaran
             $kode_voucher = $voucher['kode_voucher'];
         }
 
-        /* TOTAL AKHIR */
-        $total_harga = max(0, $subtotal_pesanan - $diskon_voucher);
+        /* VALIDASI ULANG METODE PENGIRIMAN DAN ONGKIR DARI DATABASE */
+        $pilihan_checkout = $_SESSION['pengiriman_checkout'] ?? [
+            'metode_pengiriman' => 'Pickup', 'metode_pembayaran' => 'QRIS', 'kelurahan' => '', 'alamat' => ''
+        ];
+        $metode_pengiriman = (string)($pilihan_checkout['metode_pengiriman'] ?? 'Pickup');
+        $metode_pembayaran = (string)($pilihan_checkout['metode_pembayaran'] ?? 'QRIS');
+        $kelurahan_pengiriman = trim((string)($pilihan_checkout['kelurahan'] ?? ''));
+        $alamat_pengiriman = trim((string)($pilihan_checkout['alamat'] ?? ''));
+        if (!in_array($metode_pengiriman, ['Pickup', 'Kurir'], true) || !in_array($metode_pembayaran, ['QRIS', 'COD'], true)) {
+            throw new Exception('Pilihan pengiriman atau pembayaran tidak valid. Silakan ulangi checkout.');
+        }
+        $ongkir = 0.0;
+        if ($metode_pengiriman === 'Kurir') {
+            $kelurahan_valid = ['Kramat Jati','Batu Ampar','Balekambang','Kampung Tengah','Cililitan','Cawang'];
+            if (!in_array($kelurahan_pengiriman, $kelurahan_valid, true)) throw new Exception('Kurir hanya tersedia untuk enam kelurahan di Kecamatan Kramat Jati.');
+            if ($alamat_pengiriman === '' || mb_strlen($alamat_pengiriman) < 10) throw new Exception('Alamat kurir belum lengkap.');
+            $stmt_tarif_order = mysqli_prepare($conn, "SELECT tarif FROM tarif_pengiriman_kelurahan WHERE kelurahan = ? AND aktif = 1 AND tarif > 0 LIMIT 1 FOR UPDATE");
+            if (!$stmt_tarif_order) throw new Exception('Pengaturan tarif kurir belum tersedia. Jalankan migrasi database.');
+            mysqli_stmt_bind_param($stmt_tarif_order, 's', $kelurahan_pengiriman);
+            mysqli_stmt_execute($stmt_tarif_order);
+            $tarif_order = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt_tarif_order));
+            mysqli_stmt_close($stmt_tarif_order);
+            if (!$tarif_order) throw new Exception('Kelurahan tujuan belum diaktifkan oleh admin.');
+            $ongkir = (float)$tarif_order['tarif'];
+        } else {
+            $kelurahan_pengiriman = '';
+            $alamat_pengiriman = '';
+        }
 
-        /* NOMOR PESANAN */
+        /* TOTAL AKHIR SUDAH TERMASUK ONGKIR */
+        $total_harga = max(0, $subtotal_pesanan - $diskon_voucher) + $ongkir;
+
+        /* NOMOR DAN STATUS PESANAN */
         $nomor_pesanan = 'PS-' . date('YmdHis') . '-' . rand(10, 99);
-        $status_pesanan = 'Menunggu Pembayaran';
+        $status_pesanan = $metode_pembayaran === 'COD' ? 'Diproses' : 'Menunggu Pembayaran';
+        $status_pembayaran = $metode_pembayaran === 'COD' ? 'Belum Dibayar' : 'Menunggu Pembayaran';
+        $status_pengiriman = $metode_pengiriman === 'Kurir' ? 'Menunggu Pengiriman' : 'Menunggu Diambil';
+        $batas_ambil = ($metode_pembayaran === 'COD' && $metode_pengiriman === 'Pickup')
+            ? date('Y-m-d 00:00:00', strtotime('tomorrow')) : '';
 
-        /* CATATAN */
-        if ($id_voucher !== null) {
-            $catatan = 'Menunggu pembayaran QRIS melalui Xendit Sandbox. Voucher ' . $kode_voucher . ' akan digunakan setelah pembayaran berhasil.';
+        if ($metode_pembayaran === 'COD') {
+            $catatan = $metode_pengiriman === 'Pickup'
+                ? 'Pesanan COD Pickup. Pembayaran dilakukan saat pengambilan pada hari pemesanan.'
+                : 'Pesanan COD Kurir. Pembayaran dilakukan kepada kurir saat barang diterima.';
         } else {
-            $catatan = 'Menunggu pembayaran QRIS melalui Xendit Sandbox.';
+            $catatan = 'Menunggu pembayaran QRIS melalui Xendit.';
         }
+        if ($id_voucher !== null) $catatan .= ' Voucher ' . $kode_voucher . ' diterapkan pada pesanan.';
 
-        /* INSERT PESANAN */
-        if ($id_voucher !== null) {
-            $stmt_pesanan = mysqli_prepare($conn, "INSERT INTO pesanan (nomor_pesanan, id_pelanggan, id_voucher, kode_voucher, diskon_voucher, tanggal_pesanan, total_harga, status_pesanan, catatan) VALUES (?, ?, ?, ?, ?, NOW(), ?, ?, ?)");
-
-            if (!$stmt_pesanan) {
-                throw new Exception("Gagal menyiapkan pesanan: " . mysqli_error($conn));
-            }
-
-            mysqli_stmt_bind_param($stmt_pesanan, "siisddss", $nomor_pesanan, $id_pelanggan, $id_voucher, $kode_voucher, $diskon_voucher, $total_harga, $status_pesanan, $catatan);
-        } else {
-            $stmt_pesanan = mysqli_prepare($conn, "INSERT INTO pesanan (nomor_pesanan, id_pelanggan, tanggal_pesanan, total_harga, status_pesanan, catatan) VALUES (?, ?, NOW(), ?, ?, ?)");
-
-            if (!$stmt_pesanan) {
-                throw new Exception("Gagal menyiapkan pesanan: " . mysqli_error($conn));
-            }
-
-            mysqli_stmt_bind_param($stmt_pesanan, "sidss", $nomor_pesanan, $id_pelanggan, $total_harga, $status_pesanan, $catatan);
-        }
+        /* INSERT PESANAN DENGAN DATA KIRIM DAN COD */
+        $stmt_pesanan = mysqli_prepare($conn, "INSERT INTO pesanan (nomor_pesanan,id_pelanggan,id_voucher,kode_voucher,diskon_voucher,tanggal_pesanan,total_harga,status_pesanan,catatan,metode_pengiriman,metode_pembayaran,kelurahan_pengiriman,alamat_pengiriman,ongkir,batas_ambil,status_pembayaran,status_pengiriman) VALUES (?, ?, NULLIF(?,0), NULLIF(?,''), ?, NOW(), ?, ?, ?, ?, ?, NULLIF(?,''), NULLIF(?,''), ?, NULLIF(?,''), ?, ?)");
+        if (!$stmt_pesanan) throw new Exception('Gagal menyiapkan pesanan: ' . mysqli_error($conn));
+        $id_voucher_param = (int)($id_voucher ?? 0);
+        $kode_voucher_param = (string)($kode_voucher ?? '');
+        mysqli_stmt_bind_param($stmt_pesanan, 'siisddssssssdsss', $nomor_pesanan, $id_pelanggan, $id_voucher_param, $kode_voucher_param, $diskon_voucher, $total_harga, $status_pesanan, $catatan, $metode_pengiriman, $metode_pembayaran, $kelurahan_pengiriman, $alamat_pengiriman, $ongkir, $batas_ambil, $status_pembayaran, $status_pengiriman);
 
         if (!mysqli_stmt_execute($stmt_pesanan)) {
             throw new Exception("Gagal membuat pesanan: " . mysqli_stmt_error($stmt_pesanan));
@@ -242,14 +267,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['konfirmasi_pembayaran
         mysqli_stmt_close($stmt_pesanan);
 
         /* PREPARE DETAIL NON VARIAN */
-        $stmt_detail_produk = mysqli_prepare($conn, "INSERT INTO detail_pesanan (id_pesanan, id_produk, id_varian, nama_varian, jumlah, harga, subtotal) VALUES (?, ?, NULL, NULL, ?, ?, ?)");
+        $stmt_detail_produk = mysqli_prepare($conn, "INSERT INTO detail_pesanan (id_pesanan, id_produk, id_varian, nama_varian, jumlah, harga, subtotal, catatan_produk) VALUES (?, ?, NULL, NULL, ?, ?, ?, ?)");
 
         if (!$stmt_detail_produk) {
             throw new Exception("Gagal menyiapkan detail pesanan produk.");
         }
 
         /* PREPARE DETAIL VARIAN */
-        $stmt_detail_varian = mysqli_prepare($conn, "INSERT INTO detail_pesanan (id_pesanan, id_produk, id_varian, nama_varian, jumlah, harga, subtotal) VALUES (?, ?, ?, ?, ?, ?, ?)");
+        $stmt_detail_varian = mysqli_prepare($conn, "INSERT INTO detail_pesanan (id_pesanan, id_produk, id_varian, nama_varian, jumlah, harga, subtotal, catatan_produk) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
 
         if (!$stmt_detail_varian) {
             throw new Exception("Gagal menyiapkan detail pesanan varian.");
@@ -277,9 +302,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['konfirmasi_pembayaran
             $jumlah_item = (int)$item['jumlah'];
             $harga_item = (float)$item['harga'];
             $subtotal_item = (float)$item['subtotal'];
+            $note_key = $id_produk_item . ':' . $id_varian_item;
+            $catatan_item = mb_substr(trim((string)($item['catatan_produk'] ?? ($_SESSION['catatan_checkout'][$note_key] ?? ''))), 0, 500);
 
             if ($id_varian_item > 0) {
-                mysqli_stmt_bind_param($stmt_detail_varian, "iiisidd", $id_pesanan, $id_produk_item, $id_varian_item, $nama_varian_item, $jumlah_item, $harga_item, $subtotal_item);
+                mysqli_stmt_bind_param($stmt_detail_varian, "iiisidds", $id_pesanan, $id_produk_item, $id_varian_item, $nama_varian_item, $jumlah_item, $harga_item, $subtotal_item, $catatan_item);
 
                 if (!mysqli_stmt_execute($stmt_detail_varian)) {
                     throw new Exception("Gagal menyimpan detail pesanan varian.");
@@ -296,7 +323,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['konfirmasi_pembayaran
 
                 $produk_varian_sync[$id_produk_item] = true;
             } else {
-                mysqli_stmt_bind_param($stmt_detail_produk, "iiidd", $id_pesanan, $id_produk_item, $jumlah_item, $harga_item, $subtotal_item);
+                mysqli_stmt_bind_param($stmt_detail_produk, "iiidds", $id_pesanan, $id_produk_item, $jumlah_item, $harga_item, $subtotal_item, $catatan_item);
 
                 if (!mysqli_stmt_execute($stmt_detail_produk)) {
                     throw new Exception("Gagal menyimpan detail pesanan.");
@@ -339,26 +366,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['konfirmasi_pembayaran
             }
         }
 
-        /* BUAT QRIS DINAMIS XENDIT SEBELUM COMMIT */
-        $xendit_qr = xendit_create_dynamic_qr($nomor_pesanan, (int)round($total_harga));
-        $xendit_expiry = null;
-        if (!empty($xendit_qr['channel_properties']['expires_at'])) {
-            $expiry_timestamp = strtotime($xendit_qr['channel_properties']['expires_at']);
-            if ($expiry_timestamp) $xendit_expiry = date('Y-m-d H:i:s', $expiry_timestamp);
+        if ($metode_pembayaran === 'QRIS') {
+            /* HANYA PESANAN QRIS YANG MEMANGGIL XENDIT */
+            $xendit_qr = xendit_create_dynamic_qr($nomor_pesanan, (int)round($total_harga));
+            $xendit_expiry = null;
+            if (!empty($xendit_qr['channel_properties']['expires_at'])) {
+                $expiry_timestamp = strtotime($xendit_qr['channel_properties']['expires_at']);
+                if ($expiry_timestamp) $xendit_expiry = date('Y-m-d H:i:s', $expiry_timestamp);
+            }
+            $payment_status_initial = 'PENDING';
+            $stmt_payment = mysqli_prepare($conn, "INSERT INTO pembayaran_xendit (id_pesanan, reference_id, xendit_payment_request_id, qr_string, amount, payment_status, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
+            if (!$stmt_payment) throw new Exception('Gagal menyiapkan penyimpanan data QRIS: ' . mysqli_error($conn));
+            mysqli_stmt_bind_param($stmt_payment, 'isssdss', $id_pesanan, $nomor_pesanan, $xendit_qr['payment_request_id'], $xendit_qr['qr_string'], $total_harga, $payment_status_initial, $xendit_expiry);
+            if (!mysqli_stmt_execute($stmt_payment)) throw new Exception('Gagal menyimpan data QRIS: ' . mysqli_stmt_error($stmt_payment));
+            mysqli_stmt_close($stmt_payment);
+        } elseif ($id_voucher !== null) {
+            /* COD tidak menunggu webhook; kuota voucher dicatat saat pesanan dibuat. */
+            $stmt_voucher_use = mysqli_prepare($conn, "UPDATE voucher SET jumlah_digunakan = jumlah_digunakan + 1 WHERE id_voucher = ? AND status = 'Aktif'");
+            if (!$stmt_voucher_use) throw new Exception('Gagal memperbarui kuota voucher COD.');
+            mysqli_stmt_bind_param($stmt_voucher_use, 'i', $id_voucher);
+            if (!mysqli_stmt_execute($stmt_voucher_use)) throw new Exception('Gagal memperbarui kuota voucher COD.');
+            mysqli_stmt_close($stmt_voucher_use);
         }
-        $payment_status_initial = 'PENDING';
-        $stmt_payment = mysqli_prepare($conn, "INSERT INTO pembayaran_xendit (id_pesanan, reference_id, xendit_payment_request_id, qr_string, amount, payment_status, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
-        if (!$stmt_payment) {
-            throw new Exception("Gagal menyiapkan penyimpanan data QRIS: " . mysqli_error($conn));
-        }
-        mysqli_stmt_bind_param($stmt_payment, "isssdss", $id_pesanan, $nomor_pesanan, $xendit_qr['payment_request_id'], $xendit_qr['qr_string'], $total_harga, $payment_status_initial, $xendit_expiry);
-        if (!mysqli_stmt_execute($stmt_payment)) {
-            throw new Exception("Gagal menyimpan data QRIS: " . mysqli_stmt_error($stmt_payment));
-        }
-        mysqli_stmt_close($stmt_payment);
 
         /* COMMIT */
-        mysqli_commit($conn);
+        if (!mysqli_commit($conn)) throw new Exception('Gagal menyelesaikan transaksi pesanan.');
 
         /* KOSONGKAN SESSION */
         $mode = $_SESSION['checkout_mode'] ?? 'langsung';
@@ -366,9 +398,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['konfirmasi_pembayaran
             $_SESSION['keranjang'] = [];
             $_SESSION['keranjang_varian'] = [];
         }
-
-        unset($_SESSION['checkout_items'], $_SESSION['checkout_mode'], $_SESSION['voucher_checkout']);
-        header("Location: pembayaran.php?order_id=" . (int)$id_pesanan . "&created=1");
+        unset($_SESSION['checkout_items'], $_SESSION['checkout_mode'], $_SESSION['voucher_checkout'], $_SESSION['catatan_checkout'], $_SESSION['pengiriman_checkout']);
+        if ($metode_pembayaran === 'COD') {
+            header('Location: detail_pesanan.php?id=' . (int)$id_pesanan . '&created=1');
+        } else {
+            header('Location: pembayaran.php?order_id=' . (int)$id_pesanan . '&created=1');
+        }
         exit;
     } catch (Exception $e) {
         mysqli_rollback($conn);
@@ -547,8 +582,25 @@ if (is_array($voucher_data) && !empty($voucher_data['id_voucher'])) {
     }
 }
 
-/* TOTAL AKHIR */
-$total_setelah_diskon = max(0, $total - $diskon_voucher);
+/* PILIHAN PENGIRIMAN UNTUK TAMPILAN DAN REKALKULASI ONGKIR */
+$pengiriman_checkout = $_SESSION['pengiriman_checkout'] ?? ['metode_pengiriman'=>'Pickup','metode_pembayaran'=>'QRIS','kelurahan'=>'','alamat'=>''];
+$metode_pengiriman_tampilan = $pengiriman_checkout['metode_pengiriman'] ?? 'Pickup';
+$metode_pembayaran_tampilan = $pengiriman_checkout['metode_pembayaran'] ?? 'QRIS';
+$kelurahan_tampilan = (string)($pengiriman_checkout['kelurahan'] ?? '');
+$alamat_tampilan = (string)($pengiriman_checkout['alamat'] ?? '');
+$ongkir_tampilan = 0.0;
+if ($metode_pengiriman_tampilan === 'Kurir') {
+    $st_tarif_tampilan = mysqli_prepare($conn, "SELECT tarif FROM tarif_pengiriman_kelurahan WHERE kelurahan = ? AND aktif = 1 AND tarif > 0 LIMIT 1");
+    if ($st_tarif_tampilan) {
+        mysqli_stmt_bind_param($st_tarif_tampilan, 's', $kelurahan_tampilan);
+        mysqli_stmt_execute($st_tarif_tampilan);
+        $rate_tampilan = mysqli_fetch_assoc(mysqli_stmt_get_result($st_tarif_tampilan));
+        mysqli_stmt_close($st_tarif_tampilan);
+        if ($rate_tampilan) $ongkir_tampilan = (float)$rate_tampilan['tarif'];
+        else $error = 'Tarif untuk kelurahan tersebut tidak lagi aktif. Kembali ke checkout dan pilih alamat lain.';
+    } else $error = 'Tabel tarif pengiriman belum tersedia. Jalankan migrasi database terlebih dahulu.';
+}
+$total_setelah_diskon = max(0, $total - $diskon_voucher) + $ongkir_tampilan;
 } else {
     $checkout_items = [];
     $produk_checkout = [];
@@ -583,7 +635,7 @@ body{margin:0;min-width:0;width:100%;overflow-x:hidden}
     <div class="section-heading">
         <span class="eyebrow">PEMBAYARAN</span>
         <h1>Pembayaran</h1>
-        <p class="muted"><?= $existing_qris ? "Selesaikan pembayaran pesanan melalui QRIS Xendit." : "Periksa pesanan dan lakukan pembayaran melalui QRIS." ?></p>
+        <p class="muted"><?= $existing_qris ? "Selesaikan pembayaran pesanan melalui QRIS Xendit." : (($metode_pembayaran_tampilan ?? "QRIS") === "COD" ? "Periksa ringkasan dan konfirmasi pesanan dengan pembayaran di tempat." : "Periksa pesanan dan lanjutkan pembayaran melalui QRIS Xendit.") ?></p>
     </div>
 
     <?php if ($error !== ''): ?>
@@ -613,6 +665,7 @@ body{margin:0;min-width:0;width:100%;overflow-x:hidden}
                 <p>Harga: <strong>Rp <?= number_format($produk['harga'], 0, ',', '.'); ?></strong></p>
                 <p>Jumlah: <strong><?= (int)$produk['jumlah']; ?></strong></p>
                 <p>Subtotal: <strong>Rp <?= number_format($produk['subtotal'], 0, ',', '.'); ?></strong></p>
+                <?php if (!empty($produk['catatan_produk'])): ?><p>Catatan: <?= htmlspecialchars($produk['catatan_produk']); ?></p><?php endif; ?>
             </div>
         </div>
         <?php endforeach; ?>
@@ -624,6 +677,12 @@ body{margin:0;min-width:0;width:100%;overflow-x:hidden}
                 <span>Subtotal</span>
                 <strong>Rp <?= number_format($total, 0, ',', '.'); ?></strong>
             </div>
+            <?php if (!$existing_qris): ?>
+            <div class="payment-summary-row"><span>Pengiriman</span><strong><?= $metode_pengiriman_tampilan === 'Kurir' ? 'Kurir — '.htmlspecialchars($kelurahan_tampilan) : 'Pickup di Toko'; ?></strong></div>
+            <?php if ($metode_pengiriman_tampilan === 'Kurir'): ?><div class="payment-summary-row"><span>Ongkir</span><strong>Rp <?= number_format($ongkir_tampilan,0,',','.'); ?></strong></div><?php endif; ?>
+            <div class="payment-summary-row"><span>Metode bayar</span><strong><?= htmlspecialchars($metode_pembayaran_tampilan); ?></strong></div>
+            <?php if ($metode_pengiriman_tampilan === 'Kurir'): ?><div class="payment-summary-row"><span>Alamat tujuan</span><strong><?= htmlspecialchars($kelurahan_tampilan . ' — ' . $alamat_tampilan); ?></strong></div><?php endif; ?>
+            <?php endif; ?>
 
             <?php if ($diskon_voucher > 0): ?>
             <div class="payment-summary-row discount">
@@ -647,10 +706,15 @@ body{margin:0;min-width:0;width:100%;overflow-x:hidden}
         <div class="payment-method">
             <h2>Metode Pembayaran</h2>
             <div class="payment-box">
-                <div class="qris-icon">QRIS</div>
+                <div class="qris-icon"><?= (!$existing_qris && $metode_pembayaran_tampilan === 'COD') ? 'COD' : 'QRIS'; ?></div>
                 <div>
-                    <strong>Bayar dengan QRIS</strong>
-                    <p>Scan QRIS menggunakan DANA, OVO, GoPay, ShopeePay, mobile banking, atau aplikasi pembayaran lainnya.</p>
+                    <?php if (!$existing_qris && $metode_pembayaran_tampilan === 'COD'): ?>
+                    <strong>Bayar di Tempat (COD)</strong>
+                    <p><?= $metode_pengiriman_tampilan === 'Kurir' ? 'Bayar langsung kepada kurir saat pesanan diterima.' : 'Bayar ketika mengambil pesanan di toko pada hari pemesanan. Pesanan yang tidak diambil sampai akhir hari akan dibatalkan otomatis.'; ?></p>
+                    <?php else: ?>
+                    <strong>Bayar dengan QRIS Xendit</strong>
+                    <p>Scan QRIS menggunakan aplikasi mobile banking atau e-wallet yang mendukung QRIS.</p>
+                    <?php endif; ?>
                 </div>
             </div>
         </div>
@@ -661,7 +725,7 @@ body{margin:0;min-width:0;width:100%;overflow-x:hidden}
                 <button type="button" class="btn-primary" onclick="bukaQRIS()">Tampilkan QRIS</button>
             <?php else: ?>
                 <form method="POST" class="create-qris-form">
-                    <button type="submit" name="konfirmasi_pembayaran" value="1" class="btn-primary">Bayar Sekarang</button>
+                    <button type="submit" name="konfirmasi_pembayaran" value="1" class="btn-primary"><?= $metode_pembayaran_tampilan === 'COD' ? 'Buat Pesanan COD' : 'Bayar Sekarang'; ?></button>
                 </form>
             <?php endif; ?>
         </div>

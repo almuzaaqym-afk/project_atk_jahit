@@ -46,6 +46,12 @@ $pageTitles = [
     // Pembayaran
     'pembayaran/index.php' => 'Pembayaran',
 
+    // Pengiriman, retur, dan artikel
+    'pengiriman.php' => 'Pengiriman & Tarif',
+    'rma/index.php' => 'Retur / RMA',
+    'blog/index.php' => 'Blog / Artikel',
+    'blog/form.php' => 'Form Artikel',
+
     // Voucher dan Customer Service
     'voucher/index.php' => 'Voucher / Promo',
     'cs/index.php' => 'Customer Service',
