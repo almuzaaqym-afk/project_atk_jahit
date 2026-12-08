@@ -36,6 +36,11 @@ $pageTitles = [
     // Pesanan
     'pesanan/index.php' => 'Pesanan',
     'pesanan/detail.php' => 'Detail Pesanan',
+    'pengiriman.php' => 'Pengiriman & Tarif',
+    'faq/index.php' => 'Kelola FAQ',
+    'blog/index.php' => 'Blog / Artikel',
+    'blog/form.php' => 'Form Artikel',
+    'rma/index.php' => 'Retur / RMA',
     'pesanan/status.php' => 'Status Pesanan',
     'pesanan/chat.php' => 'Live Chat Pesanan',
 

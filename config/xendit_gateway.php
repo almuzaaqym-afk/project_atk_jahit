@@ -68,8 +68,11 @@ function xendit_create_dynamic_qr(string $referenceId, int $amount): array
     if ($amount <= 0) {
         throw new RuntimeException('Total pembayaran harus lebih dari Rp0.');
     }
-    $minutes = max(5, min(120, (int)(xendit_config()['qr_expiry_minutes'] ?? 30)));
-    $expiresAt = gmdate('Y-m-d\TH:i:s\Z', time() + ($minutes * 60));
+    // QRIS berlaku sampai akhir hari berjalan menurut zona waktu toko (Asia/Jakarta).
+    // API menerima waktu UTC, sedangkan database menyimpan waktu lokal Jakarta.
+    $tzJakarta = new DateTimeZone('Asia/Jakarta');
+    $expiryLocal = (new DateTimeImmutable('tomorrow 00:00:00', $tzJakarta))->modify('-1 second');
+    $expiresAt = $expiryLocal->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d\TH:i:s\Z');
 
     $response = xendit_api_request('POST', '/v3/payment_requests', [
         'reference_id' => $referenceId,
@@ -96,6 +99,7 @@ function xendit_create_dynamic_qr(string $referenceId, int $amount): array
         throw new RuntimeException('Xendit tidak mengembalikan Payment Request ID atau QR String. Periksa channel QRIS pada Test Mode.');
     }
     $response['qr_string'] = $qrString;
+    $response['local_expires_at'] = $expiryLocal->format('Y-m-d H:i:s');
     return $response;
 }
 

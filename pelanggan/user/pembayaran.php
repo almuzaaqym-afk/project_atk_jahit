@@ -3,6 +3,7 @@ date_default_timezone_set('Asia/Jakarta');
 session_start();
 require_once __DIR__ . "/../../config/koneksi.php";
 require_once __DIR__ . "/../../config/xendit_gateway.php";
+require_once __DIR__ . "/../../includes/pembayaran_qris.php";
 
 /* CEK LOGIN */
 if (!isset($_SESSION['id_pelanggan'])) {
@@ -17,7 +18,9 @@ $order_data = null;
 /* BUKA ULANG QRIS PESANAN YANG SUDAH DIBUAT */
 if (isset($_GET['order_id'])) {
     $order_id_view = (int)$_GET['order_id'];
-    $stmt_existing = mysqli_prepare($conn, "SELECT p.id_pesanan, p.nomor_pesanan, p.total_harga, p.status_pesanan, x.reference_id, x.xendit_payment_request_id, x.qr_string, x.payment_status, x.expires_at FROM pesanan p INNER JOIN pembayaran_xendit x ON x.id_pesanan = p.id_pesanan WHERE p.id_pesanan = ? AND p.id_pelanggan = ? LIMIT 1");
+    // Jika sudah melewati akhir hari, batalkan sebelum QR ditampilkan kembali.
+    ranita_batalkan_qris_kedaluwarsa($conn, $order_id_view);
+    $stmt_existing = mysqli_prepare($conn, "SELECT p.id_pesanan, p.nomor_pesanan, p.total_harga, p.status_pesanan, p.status_pembayaran, x.reference_id, x.xendit_payment_request_id, x.qr_string, x.payment_status, x.expires_at FROM pesanan p INNER JOIN pembayaran_xendit x ON x.id_pesanan = p.id_pesanan WHERE p.id_pesanan = ? AND p.id_pelanggan = ? LIMIT 1");
     if ($stmt_existing) {
         mysqli_stmt_bind_param($stmt_existing, "ii", $order_id_view, $_SESSION['id_pelanggan']);
         mysqli_stmt_execute($stmt_existing);
@@ -248,7 +251,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['konfirmasi_pembayaran
                 ? 'Pesanan COD Pickup. Pembayaran dilakukan saat pengambilan pada hari pemesanan.'
                 : 'Pesanan COD Kurir. Pembayaran dilakukan kepada kurir saat barang diterima.';
         } else {
-            $catatan = 'Menunggu pembayaran QRIS melalui Xendit.';
+            $catatan = 'Menunggu pembayaran QRIS.';
         }
         if ($id_voucher !== null) $catatan .= ' Voucher ' . $kode_voucher . ' diterapkan pada pesanan.';
 
@@ -369,8 +372,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['konfirmasi_pembayaran
         if ($metode_pembayaran === 'QRIS') {
             /* HANYA PESANAN QRIS YANG MEMANGGIL XENDIT */
             $xendit_qr = xendit_create_dynamic_qr($nomor_pesanan, (int)round($total_harga));
-            $xendit_expiry = null;
-            if (!empty($xendit_qr['channel_properties']['expires_at'])) {
+            $xendit_expiry = $xendit_qr['local_expires_at'] ?? null;
+            if (!$xendit_expiry && !empty($xendit_qr['channel_properties']['expires_at'])) {
                 $expiry_timestamp = strtotime($xendit_qr['channel_properties']['expires_at']);
                 if ($expiry_timestamp) $xendit_expiry = date('Y-m-d H:i:s', $expiry_timestamp);
             }
@@ -407,7 +410,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['konfirmasi_pembayaran
         exit;
     } catch (Exception $e) {
         mysqli_rollback($conn);
-        $error = $e->getMessage();
+        error_log('[RANITA QRIS] ' . $e->getMessage());
+        $error = 'Pembayaran QRIS belum dapat diproses. Silakan coba kembali beberapa saat lagi atau hubungi admin.';
     }
 }
 
@@ -609,6 +613,7 @@ $total_setelah_diskon = max(0, $total - $diskon_voucher) + $ongkir_tampilan;
     $voucher_data = null;
     $total_setelah_diskon = $total;
 }
+$payment_expired = $existing_qris && (strtoupper((string)($qris_data['payment_status'] ?? '')) === 'EXPIRED' || (!empty($qris_data['expires_at']) && strtotime($qris_data['expires_at']) <= time()));
 ?>
 <!DOCTYPE html>
 <html lang="id">
@@ -635,7 +640,7 @@ body{margin:0;min-width:0;width:100%;overflow-x:hidden}
     <div class="section-heading">
         <span class="eyebrow">PEMBAYARAN</span>
         <h1>Pembayaran</h1>
-        <p class="muted"><?= $existing_qris ? "Selesaikan pembayaran pesanan melalui QRIS Xendit." : (($metode_pembayaran_tampilan ?? "QRIS") === "COD" ? "Periksa ringkasan dan konfirmasi pesanan dengan pembayaran di tempat." : "Periksa pesanan dan lanjutkan pembayaran melalui QRIS Xendit.") ?></p>
+        <p class="muted"><?= $existing_qris ? "Selesaikan pembayaran pesanan melalui QRIS." : (($metode_pembayaran_tampilan ?? "QRIS") === "COD" ? "Periksa ringkasan dan konfirmasi pesanan dengan pembayaran di tempat." : "Periksa pesanan dan lanjutkan pembayaran melalui QRIS.") ?></p>
     </div>
 
     <?php if ($error !== ''): ?>
@@ -670,11 +675,25 @@ body{margin:0;min-width:0;width:100%;overflow-x:hidden}
         </div>
         <?php endforeach; ?>
 
+        <?php if ($existing_qris): ?>
+        <div class="payment-order-info">
+            <div><span>Nomor Pesanan</span><strong><?= htmlspecialchars($qris_data['nomor_pesanan']); ?></strong></div>
+            <?php if (!$payment_expired && !empty($qris_data['expires_at'])): ?>
+            <div class="payment-deadline"><span>Batas pembayaran</span><strong><?= htmlspecialchars(date('d/m/Y', strtotime($qris_data['expires_at']))); ?> pukul <?= htmlspecialchars(date('H:i', strtotime($qris_data['expires_at']))); ?> WIB</strong></div>
+            <?php endif; ?>
+        </div>
+        <?php if ($payment_expired): ?>
+        <div class="payment-expired-alert"><strong>Masa pembayaran telah berakhir.</strong><span>Pesanan ini dibatalkan otomatis karena belum dibayar sampai akhir hari.</span></div>
+        <?php else: ?>
+        <div class="payment-deadline-note">Selesaikan pembayaran sebelum pukul 23.59 WIB hari ini. Pesanan yang belum dibayar sampai batas waktu akan dibatalkan otomatis.</div>
+        <?php endif; ?>
+        <?php endif; ?>
+
         <hr>
 
         <div class="payment-summary">
             <div class="payment-summary-row">
-                <span>Subtotal</span>
+                <span><?= $existing_qris ? 'Jumlah Tagihan' : 'Subtotal Produk'; ?></span>
                 <strong>Rp <?= number_format($total, 0, ',', '.'); ?></strong>
             </div>
             <?php if (!$existing_qris): ?>
@@ -712,7 +731,7 @@ body{margin:0;min-width:0;width:100%;overflow-x:hidden}
                     <strong>Bayar di Tempat (COD)</strong>
                     <p><?= $metode_pengiriman_tampilan === 'Kurir' ? 'Bayar langsung kepada kurir saat pesanan diterima.' : 'Bayar ketika mengambil pesanan di toko pada hari pemesanan. Pesanan yang tidak diambil sampai akhir hari akan dibatalkan otomatis.'; ?></p>
                     <?php else: ?>
-                    <strong>Bayar dengan QRIS Xendit</strong>
+                    <strong>Bayar dengan QRIS</strong>
                     <p>Scan QRIS menggunakan aplikasi mobile banking atau e-wallet yang mendukung QRIS.</p>
                     <?php endif; ?>
                 </div>
@@ -720,9 +739,13 @@ body{margin:0;min-width:0;width:100%;overflow-x:hidden}
         </div>
 
         <div class="payment-actions">
-            <a href="<?= $existing_qris ? 'pesanan.php' : ((($_SESSION['checkout_mode'] ?? '') === 'keranjang') ? 'keranjang.php' : '../pages/detail_produk.php?id=' . (int)$produk_checkout[0]['id_produk']); ?>" class="btn-secondary">Kembali</a>
+            <a href="<?= $existing_qris ? 'pesanan.php' : ((($_SESSION['checkout_mode'] ?? '') === 'keranjang') ? 'keranjang.php' : '../pages/detail_produk.php?id=' . (int)($produk_checkout[0]['id_produk'] ?? 0)); ?>" class="btn-secondary">Kembali</a>
             <?php if ($existing_qris): ?>
+                <?php if (!$payment_expired): ?>
                 <button type="button" class="btn-primary" onclick="bukaQRIS()">Tampilkan QRIS</button>
+                <?php else: ?>
+                <a href="pesanan.php" class="btn-primary">Lihat Pesanan</a>
+                <?php endif; ?>
             <?php else: ?>
                 <form method="POST" class="create-qris-form">
                     <button type="submit" name="konfirmasi_pembayaran" value="1" class="btn-primary"><?= $metode_pembayaran_tampilan === 'COD' ? 'Buat Pesanan COD' : 'Bayar Sekarang'; ?></button>
@@ -741,18 +764,18 @@ body{margin:0;min-width:0;width:100%;overflow-x:hidden}
         <strong class="qris-price">Rp <?= number_format($total_setelah_diskon, 0, ',', '.'); ?></strong>
 
         <div class="qris-image">
-            <?php if ($existing_qris && !empty($qris_data['qr_string'])): ?>
-            <img src="https://api.qrserver.com/v1/create-qr-code/?size=280x280&amp;data=<?= rawurlencode($qris_data['qr_string']); ?>" alt="QRIS dinamis Xendit">
+            <?php if ($existing_qris && !$payment_expired && !empty($qris_data['qr_string'])): ?>
+            <img src="https://api.qrserver.com/v1/create-qr-code/?size=280x280&amp;data=<?= rawurlencode($qris_data['qr_string']); ?>" alt="Kode QR Pembayaran">
             <?php else: ?>
-            <div style="padding:25px;color:#66788a">QRIS akan dibuat setelah menekan Bayar Sekarang.</div>
+            <div style="padding:25px;color:#66788a"><?= $payment_expired ? 'Kode QR sudah kedaluwarsa.' : 'Kode QR belum tersedia.' ?></div>
             <?php endif; ?>
         </div>
 
         <p class="qris-info">Scan QRIS menggunakan aplikasi mobile banking atau e-wallet yang mendukung QRIS. Jangan tutup halaman sebelum status pembayaran diperbarui.</p>
-        <?php if ($existing_qris): ?>
+        <?php if ($existing_qris && !$payment_expired): ?>
         <p style="font-size:12px;color:#66788a">Nomor pesanan: <?= htmlspecialchars($qris_data['reference_id']); ?></p>
         <p id="qrisStatusText" style="font-weight:700;color:#a66a00">Status: <?= htmlspecialchars($qris_data['payment_status']); ?></p>
-        <button type="button" id="simulateXenditButton" class="btn-primary" style="margin:8px auto 18px;padding:12px 16px;display:block" onclick="simulasikanPembayaran()">Simulasikan Pembayaran (Sandbox)</button>
+        <button type="button" id="simulateXenditButton" class="btn-primary" style="margin:8px auto 18px;padding:12px 16px;display:block" onclick="simulasikanPembayaran()">Uji Pembayaran (Mode Pengembangan)</button>
         <p id="simulateMessage" style="font-size:12px;color:#66788a"></p>
         <?php endif; ?>
 
@@ -796,8 +819,7 @@ body{margin:0;min-width:0;width:100%;overflow-x:hidden}
 .payment-box{display:flex;align-items:center;gap:20px;padding:20px;background:#f5f7fa;border-radius:12px;border:1px solid #ddd}
 .payment-box p{margin-top:8px;color:#66788a;line-height:1.5}
 .qris-icon{background:#123451;color:#fff;font-weight:bold;font-size:20px;padding:15px 18px;border-radius:10px}
-.payment-actions{display:flex;gap:15px;margin-top:30px}\n.create-qris-form{flex:1;display:flex}\n.create-qris-form button{width:100%}
-.payment-actions a,.payment-actions button{flex:1;text-align:center;padding:15px;border-radius:10px;text-decoration:none;font-weight:600;cursor:pointer;font-size:16px}
+.payment-order-info{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:4px 0 16px}.payment-order-info>div{padding:14px 16px;border:1px solid #e6ebf0;border-radius:10px;background:#fbfcfd;min-width:0}.payment-order-info span{display:block;font-size:12px;color:#718397;margin-bottom:5px}.payment-order-info strong{display:block;color:#123451;overflow-wrap:anywhere}.payment-deadline-note{padding:13px 15px;background:#fff8e8;border:1px solid #f0dfb8;border-radius:10px;color:#795b24;line-height:1.6;font-size:13px;margin:12px 0 18px}.payment-expired-alert{display:flex;flex-direction:column;gap:5px;padding:14px 16px;background:#fff1f0;border:1px solid #f5c6c3;border-radius:10px;color:#9c2f2a;line-height:1.55;margin:12px 0 18px}.payment-actions{display:grid!important;grid-template-columns:minmax(120px,.8fr) minmax(180px,1.2fr);gap:14px;margin-top:28px;align-items:stretch;width:100%}.payment-actions>a,.payment-actions>form{display:flex!important;align-items:stretch!important;justify-content:stretch!important;min-width:0!important;width:100%!important;max-width:none!important;margin:0!important;float:none!important}.payment-actions a,.payment-actions button{appearance:none!important;-webkit-appearance:none!important;width:100%!important;min-width:0!important;max-width:none!important;min-height:54px!important;height:54px!important;box-sizing:border-box!important;display:flex!important;align-items:center!important;justify-content:center!important;text-align:center!important;padding:14px 18px!important;margin:0!important;border-radius:10px!important;text-decoration:none!important;font-weight:700!important;cursor:pointer!important;font-size:15px!important;line-height:1.2!important;white-space:normal!important}.create-qris-form{margin:0!important;padding:0!important;border:0!important}.create-qris-form button{width:100%!important}
 .btn-secondary{background:#eef1f5;color:#123451;border:none}
 .btn-primary{background:#123451;color:#fff;border:none}
 .qris-modal{display:none;position:fixed;z-index:9999;inset:0;background:rgba(0,0,0,.65);justify-content:center;align-items:center;padding:20px}
@@ -836,7 +858,7 @@ body{margin:0;min-width:0;width:100%;overflow-x:hidden}
     .payment-product img{width:100%;height:220px}
     .payment-summary-row{align-items:flex-start}
     .payment-total{flex-direction:column;align-items:flex-start}
-    .payment-actions{flex-direction:column}
+    .payment-actions{grid-template-columns:1fr!important;gap:10px}.payment-actions>a,.payment-actions>form{width:100%!important}.payment-order-info{grid-template-columns:1fr}
     .payment-box{flex-direction:column;align-items:flex-start}
     .qris-image{width:250px;height:250px}
 }
@@ -858,7 +880,7 @@ async function simulasikanPembayaran(){
     const button = document.getElementById('simulateXenditButton');
     const message = document.getElementById('simulateMessage');
     if (button) button.disabled = true;
-    if (message) message.textContent = 'Mengirim simulasi ke Xendit Test Mode...';
+    if (message) message.textContent = 'Mengirim uji pembayaran...';
     try {
         const body = new URLSearchParams({order_id: String(xenditOrderId)});
         const response = await fetch('xendit-simulate.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body});
@@ -882,7 +904,7 @@ async function cekStatusPembayaran(){
         if (data.payment_status === 'SUCCEEDED' || data.payment_status === 'COMPLETED') {
             if (loading) loading.style.display = 'none';
             if (success) success.style.display = 'block';
-            if (statusText) statusText.textContent = 'Pembayaran berhasil dikonfirmasi Xendit.';
+            if (statusText) statusText.textContent = 'Pembayaran berhasil dikonfirmasi.';
             if (xenditPollTimer) clearInterval(xenditPollTimer);
             setTimeout(() => { window.location.href = 'pesanan.php?success=1'; }, 2200);
         } else if (data.payment_status === 'EXPIRED' || data.payment_status === 'FAILED') {
@@ -895,9 +917,11 @@ async function cekStatusPembayaran(){
     }
 }
 document.addEventListener('DOMContentLoaded', function(){
+    <?php if (!$payment_expired): ?>
     bukaQRIS();
     cekStatusPembayaran();
     xenditPollTimer = setInterval(cekStatusPembayaran, 5000);
+    <?php endif; ?>
 });
 <?php endif; ?>
 const modalNode = document.getElementById("qrisModal");

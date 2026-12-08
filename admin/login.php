@@ -7,7 +7,10 @@ require_once "../config/koneksi.php";
 $error = "";
 
 if (isset($_SESSION['id_admin'])) {
-    header("Location: index.php");
+    $landing = strtolower(trim((string)($_SESSION['role_admin'] ?? ''))) === 'kurir'
+        ? 'pengiriman.php'
+        : 'index.php';
+    header("Location: " . $landing);
     exit;
 }
 
@@ -40,7 +43,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $_SESSION['email_admin'] = $admin['email'];
                 $_SESSION['role_admin'] = $admin['role'];
 
-                header("Location: index.php");
+                $landing = strtolower(trim((string)$admin['role'])) === 'kurir'
+                    ? 'pengiriman.php'
+                    : 'index.php';
+                header("Location: " . $landing);
                 exit;
 
             } else {

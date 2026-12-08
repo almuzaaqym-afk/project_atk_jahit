@@ -176,6 +176,11 @@ function roleBolehAkses($menu)
         return in_array($menu, $akses, true);
     }
 
+    /* KURIR: hanya dapat membuka manajemen pengiriman yang ditugaskan */
+    if ($role === 'kurir') {
+        return $menu === 'pengiriman';
+    }
+
     /* SALES */
     if ($role === 'sales') {
         $akses = [

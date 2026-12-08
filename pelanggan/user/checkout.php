@@ -3,6 +3,7 @@ date_default_timezone_set('Asia/Jakarta');
 if (session_status() === PHP_SESSION_NONE) session_start();
 require_once __DIR__ . "/../../config/koneksi.php";
 if (!isset($_SESSION['id_pelanggan'])) { header("Location: ../login.php"); exit; }
+if (empty($_SESSION['csrf_checkout_note'])) $_SESSION['csrf_checkout_note'] = bin2hex(random_bytes(24));
 
 /* =========================================================
    TENTUKAN SUMBER CHECKOUT
@@ -205,19 +206,22 @@ $_SESSION['checkout_items'] = array_map(function ($p, $index) use ($catatan_sebe
     ];
 }, $produk_checkout, array_keys($produk_checkout));
 
-/* SIMPAN CATATAN PER PRODUK */
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['simpan_catatan_produk'])) {
+/* SIMPAN CATATAN PER PRODUK SECARA OTOMATIS TANPA TOMBOL */
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['autosave_catatan_produk'])) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!hash_equals($_SESSION['csrf_checkout_note'], (string)($_POST['csrf_note'] ?? ''))) {
+        http_response_code(419); echo json_encode(['ok'=>false,'message'=>'Sesi catatan berakhir. Muat ulang halaman.']); exit;
+    }
     $idx = (int)($_POST['index_produk'] ?? -1);
     $catatan = trim((string)($_POST['catatan_produk'] ?? ''));
-    if (isset($_SESSION['checkout_items'][$idx])) {
-        $item_note = $_SESSION['checkout_items'][$idx];
-        $note_key = (int)$item_note['id_produk'] . ':' . (int)($item_note['id_varian'] ?? 0);
-        $_SESSION['catatan_checkout'][$note_key] = mb_substr($catatan, 0, 500);
-        $_SESSION['checkout_items'][$idx]['catatan_produk'] = $_SESSION['catatan_checkout'][$note_key];
+    if (!isset($_SESSION['checkout_items'][$idx])) {
+        http_response_code(422); echo json_encode(['ok'=>false,'message'=>'Produk checkout tidak ditemukan.']); exit;
     }
-    $redirect = $checkout_mode === 'keranjang' ? 'checkout.php?cart=1' : 'checkout.php';
-    header("Location: $redirect");
-    exit;
+    $item_note = $_SESSION['checkout_items'][$idx];
+    $note_key = (int)$item_note['id_produk'] . ':' . (int)($item_note['id_varian'] ?? 0);
+    $_SESSION['catatan_checkout'][$note_key] = mb_substr($catatan, 0, 500);
+    $_SESSION['checkout_items'][$idx]['catatan_produk'] = $_SESSION['catatan_checkout'][$note_key];
+    echo json_encode(['ok'=>true,'message'=>'Catatan tersimpan otomatis.']); exit;
 }
 
 /* =========================================================
@@ -597,6 +601,10 @@ $back_url = ($checkout_mode === 'langsung' && count($produk_checkout) === 1)
         .voucher-form button{width:100%}
     }
     </style>
+
+<style>
+.delivery-method-option{display:flex!important;align-items:center;gap:7px;padding:9px 10px;border:1px solid #e2e8ee;border-radius:8px;background:#fff;cursor:pointer}.delivery-method-option.selected{border-color:#c7a56a;background:#fffcf5;color:#102a43!important;font-weight:700}.delivery-method-option span{font-weight:500}.delivery-method-option.selected span{font-weight:800}.checkout-final-continue{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:48px;margin:13px 0 8px;padding:13px 18px;border-radius:9px;background:#102a43;color:#fff;font-weight:700;font-size:14px}.checkout-final-continue:hover{background:#193e5d}
+</style>
 </head>
 <body>
 <?php require_once __DIR__ . "/includes/navbar.php"; ?>
@@ -695,12 +703,11 @@ $back_url = ($checkout_mode === 'langsung' && count($produk_checkout) === 1)
                             <small>Subtotal</small>
                             <strong>Rp <?= number_format($produk['subtotal'], 0, ',', '.'); ?></strong>
                         </div>
-                        <form method="POST" class="item-note-form" style="grid-column:1/-1;padding-top:12px;border-top:1px dashed #e5e9ed">
-                            <label style="display:block;color:#486581;font-size:12px;font-weight:600;margin-bottom:6px">Catatan untuk produk ini (opsional)</label>
-                            <textarea name="catatan_produk" maxlength="500" rows="2" placeholder="Contoh: warna tertentu, ukuran, atau permintaan khusus" style="width:100%;padding:10px;border:1px solid #d9e2ec;border-radius:8px;font:inherit;font-size:12px;resize:vertical"><?= htmlspecialchars($_SESSION['catatan_checkout'][(int)$produk['id_produk'] . ':' . (int)$produk['id_varian']] ?? ($produk['catatan_produk'] ?? '')); ?></textarea>
-                            <input type="hidden" name="index_produk" value="<?= (int)$index_produk; ?>">
-                            <button type="submit" name="simpan_catatan_produk" style="margin-top:7px;padding:7px 12px;border:0;border-radius:7px;background:#102a43;color:#fff;font-size:11px;cursor:pointer">Simpan catatan</button>
-                        </form>
+                        <div class="item-note-form" style="grid-column:1/-1;padding-top:12px;border-top:1px dashed #e5e9ed">
+                            <label for="catatan-produk-<?= (int)$index_produk; ?>" style="display:block;color:#486581;font-size:12px;font-weight:600;margin-bottom:6px">Catatan untuk produk ini (opsional)</label>
+                            <textarea id="catatan-produk-<?= (int)$index_produk; ?>" class="checkout-note-autosave" data-index="<?= (int)$index_produk; ?>" maxlength="500" rows="2" placeholder="Contoh: warna tertentu, ukuran, atau permintaan khusus" style="width:100%;padding:10px;border:1px solid #d9e2ec;border-radius:8px;font:inherit;font-size:12px;resize:vertical"><?= htmlspecialchars($_SESSION['catatan_checkout'][(int)$produk['id_produk'] . ':' . (int)$produk['id_varian']] ?? ($produk['catatan_produk'] ?? '')); ?></textarea>
+                            <small class="note-save-status" aria-live="polite" data-status-for="<?= (int)$index_produk; ?>" style="display:block;margin-top:5px;color:#8293a2;font-size:11px">Catatan tersimpan otomatis saat Anda berhenti mengetik.</small>
+                        </div>
                     </div>
                 <?php endforeach; ?>
 
@@ -772,10 +779,10 @@ $back_url = ($checkout_mode === 'langsung' && count($produk_checkout) === 1)
                 <?php endif; ?>
 
                 <div class="summary-divider"></div>
-                <form method="POST" class="delivery-choice-form" style="padding:15px;background:#f7f9fb;border:1px solid #e5e9ed;border-radius:10px;margin:12px 0">
+                <form id="deliveryChoiceForm" method="POST" class="delivery-choice-form" style="padding:15px;background:#f7f9fb;border:1px solid #e5e9ed;border-radius:10px;margin:12px 0">
                     <strong style="display:block;color:#102a43;margin-bottom:10px">Metode Pengiriman</strong>
-                    <label style="display:block;margin:8px 0;color:#486581;font-size:13px"><input type="radio" name="metode_pengiriman" value="Pickup" <?= $metode_pengiriman_checkout === 'Pickup' ? 'checked' : ''; ?>> Pickup di Toko</label>
-                    <label style="display:block;margin:8px 0;color:#486581;font-size:13px"><input type="radio" name="metode_pengiriman" value="Kurir" <?= $metode_pengiriman_checkout === 'Kurir' ? 'checked' : ''; ?>> Kurir (Kecamatan Kramat Jati)</label>
+                    <label class="delivery-method-option" data-method-option="Pickup" style="display:block;margin:8px 0;color:#486581;font-size:13px"><input type="radio" name="metode_pengiriman" value="Pickup" <?= $metode_pengiriman_checkout === 'Pickup' ? 'checked' : ''; ?>> <span>Pengambilan di Toko</span></label>
+                    <label class="delivery-method-option" data-method-option="Kurir" style="display:block;margin:8px 0;color:#486581;font-size:13px"><input type="radio" name="metode_pengiriman" value="Kurir" <?= $metode_pengiriman_checkout === 'Kurir' ? 'checked' : ''; ?>> <span>Diantar oleh Kurir</span> <small>(Kecamatan Kramat Jati)</small></label>
                     <div id="alamatKurirBox" style="<?= $metode_pengiriman_checkout === 'Kurir' ? '' : 'display:none;'; ?>margin-top:10px">
                         <label style="display:block;font-size:12px;color:#486581;margin:8px 0 4px">Kelurahan tujuan</label>
                         <select name="kelurahan" style="width:100%;padding:10px;border:1px solid #d9e2ec;border-radius:7px">
@@ -787,22 +794,21 @@ $back_url = ($checkout_mode === 'langsung' && count($produk_checkout) === 1)
                         <?php if (!$opsi_tarif_kelurahan): ?><small style="color:#b42318">Layanan kurir belum aktif. Admin perlu mengatur tarif kelurahan terlebih dahulu.</small><?php endif; ?>
                     </div>
                     <strong style="display:block;color:#102a43;margin:14px 0 8px">Metode Pembayaran</strong>
-                    <label style="display:block;margin:8px 0;color:#486581;font-size:13px"><input type="radio" name="metode_pembayaran" value="QRIS" <?= $metode_pembayaran_checkout === 'QRIS' ? 'checked' : ''; ?>> QRIS Xendit</label>
+                    <label style="display:block;margin:8px 0;color:#486581;font-size:13px"><input type="radio" name="metode_pembayaran" value="QRIS" <?= $metode_pembayaran_checkout === 'QRIS' ? 'checked' : ''; ?>> QRIS</label>
                     <label style="display:block;margin:8px 0;color:#486581;font-size:13px"><input type="radio" name="metode_pembayaran" value="COD" <?= $metode_pembayaran_checkout === 'COD' ? 'checked' : ''; ?>> COD (Bayar di tempat)</label>
                     <div id="codPickupNotice" style="<?= ($metode_pengiriman_checkout === 'Pickup' && $metode_pembayaran_checkout === 'COD') ? '' : 'display:none;'; ?>background:#fff7e6;color:#8a5a00;padding:10px;border-radius:7px;font-size:11px;line-height:1.6;margin-top:10px">COD Pickup wajib diambil dan dibayar pada hari pemesanan. Jika tidak diambil sampai akhir hari, pesanan akan dibatalkan otomatis.</div>
                     <div id="codCourierNotice" style="<?= ($metode_pengiriman_checkout === 'Kurir' && $metode_pembayaran_checkout === 'COD') ? '' : 'display:none;'; ?>background:#eef8f2;color:#276749;padding:10px;border-radius:7px;font-size:11px;line-height:1.6;margin-top:10px">COD Kurir dibayar langsung kepada kurir saat pesanan diterima.</div>
                     <?php if ($checkout_delivery_error !== ''): ?><p style="color:#b42318;font-size:12px;margin:8px 0"><?= htmlspecialchars($checkout_delivery_error); ?></p><?php endif; ?>
-                    <button type="submit" name="simpan_pengiriman" value="1" class="checkout-payment-button" style="width:100%;border:0;cursor:pointer;margin-top:14px">Simpan pilihan &amp; lanjut <span>→</span></button>
                 </form>
-                <div class="summary-row"><span>Pengiriman</span><strong><?= $metode_pengiriman_checkout === 'Kurir' ? 'Kurir — '.htmlspecialchars($kelurahan_checkout ?: 'Pilih Kelurahan') : 'Pickup di Toko'; ?></strong></div>
-                <?php if ($metode_pengiriman_checkout === 'Kurir'): ?><div class="summary-row"><span>Ongkir</span><strong>Rp <?= number_format($ongkir_checkout,0,',','.'); ?></strong></div><?php endif; ?>
+                <div class="summary-row"><span>Metode Pemenuhan</span><strong id="summaryDeliveryText"><?= $metode_pengiriman_checkout === 'Kurir' ? 'Diantar oleh Kurir — '.htmlspecialchars($kelurahan_checkout ?: 'Pilih Kelurahan') : 'Pengambilan di Toko'; ?></strong></div>
+                <div class="summary-row" id="summaryShippingRow" style="<?= $metode_pengiriman_checkout === 'Kurir' ? '' : 'display:none;'; ?>"><span>Ongkos Kirim</span><strong id="summaryShippingValue">Rp <?= number_format($ongkir_checkout,0,',','.'); ?></strong></div>
                 <div class="summary-total">
                     <div>
                         <span>Total Pembayaran</span>
                         <small>
                             <?= $diskon_voucher > 0
                                 ? 'Voucher sudah diterapkan'
-                                : 'Belum termasuk biaya tambahan'; ?>
+                                : 'Termasuk ongkos kirim jika memilih kurir'; ?>
                         </small>
                     </div>
                     <strong>Rp <?= number_format($total_setelah_diskon, 0, ',', '.'); ?></strong>
@@ -816,6 +822,7 @@ $back_url = ($checkout_mode === 'langsung' && count($produk_checkout) === 1)
                     </div>
                 </div>
 
+                <button type="submit" form="deliveryChoiceForm" name="simpan_pengiriman" value="1" class="checkout-payment-button checkout-final-continue">Simpan &amp; Lanjut Pembayaran <span>→</span></button>
                 <a href="<?= htmlspecialchars($back_url); ?>" class="checkout-cancel">Kembali</a>
             </aside>
         </div>
@@ -829,14 +836,71 @@ $back_url = ($checkout_mode === 'langsung' && count($produk_checkout) === 1)
  const addressBox=document.getElementById('alamatKurirBox');
  const pickupNotice=document.getElementById('codPickupNotice');
  const courierNotice=document.getElementById('codCourierNotice');
+ const rateMap=<?= json_encode(array_column($opsi_tarif_kelurahan,'tarif','kelurahan'), JSON_UNESCAPED_UNICODE|JSON_NUMERIC_CHECK); ?>;
+ const subtotal=<?= json_encode((float)$total); ?>;
+ const discount=<?= json_encode((float)$diskon_voucher); ?>;
+ const deliveryText=document.getElementById('summaryDeliveryText');
+ const shippingRow=document.getElementById('summaryShippingRow');
+ const shippingValue=document.getElementById('summaryShippingValue');
+ const totalNode=document.querySelector('.summary-total>strong');
+ const formatRupiah=n=>'Rp '+Math.round(Number(n)||0).toLocaleString('id-ID');
  function update(){
   const delivery=document.querySelector('input[name="metode_pengiriman"]:checked')?.value||'Pickup';
   const payment=document.querySelector('input[name="metode_pembayaran"]:checked')?.value||'QRIS';
-  if(addressBox) addressBox.style.display=delivery==='Kurir'?'block':'none';
-  if(pickupNotice) pickupNotice.style.display=(delivery==='Pickup'&&payment==='COD')?'block':'none';
-  if(courierNotice) courierNotice.style.display=(delivery==='Kurir'&&payment==='COD')?'block':'none';
+  const kelurahan=document.querySelector('select[name="kelurahan"]')?.value||'';
+  const fee=delivery==='Kurir'?(Number(rateMap[kelurahan])||0):0;
+  if(addressBox)addressBox.style.display=delivery==='Kurir'?'block':'none';
+  if(pickupNotice)pickupNotice.style.display=(delivery==='Pickup'&&payment==='COD')?'block':'none';
+  if(courierNotice)courierNotice.style.display=(delivery==='Kurir'&&payment==='COD')?'block':'none';
+  document.querySelectorAll('[data-method-option]').forEach(label=>label.classList.toggle('selected',label.dataset.methodOption===delivery));
+  if(deliveryText)deliveryText.textContent=delivery==='Kurir'?'Diantar oleh Kurir — '+(kelurahan||'Pilih Kelurahan'):'Pengambilan di Toko';
+  if(shippingRow)shippingRow.style.display=delivery==='Kurir'?'flex':'none';
+  if(shippingValue)shippingValue.textContent=formatRupiah(fee);
+  if(totalNode)totalNode.textContent=formatRupiah(Math.max(0,subtotal-discount)+fee);
  }
- deliveryRadios.forEach(x=>x.addEventListener('change',update)); payRadios.forEach(x=>x.addEventListener('change',update));
+ deliveryRadios.forEach(x=>x.addEventListener('change',update));
+ payRadios.forEach(x=>x.addEventListener('change',update));
+ const kelSelect=document.querySelector('select[name="kelurahan"]');if(kelSelect)kelSelect.addEventListener('change',update);
+ update();
+
+ const csrfNote=<?= json_encode($_SESSION['csrf_checkout_note']); ?>;
+ const noteAreas=[...document.querySelectorAll('.checkout-note-autosave')];
+ const noteTimers=new WeakMap();
+ async function saveCheckoutNote(area){
+  const status=document.querySelector('[data-status-for="'+area.dataset.index+'"]');
+  const data=new URLSearchParams({autosave_catatan_produk:'1',index_produk:area.dataset.index,catatan_produk:area.value,csrf_note:csrfNote});
+  if(status)status.textContent='Menyimpan catatan…';
+  const response=await fetch(window.location.href,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded','X-Requested-With':'XMLHttpRequest'},body:data.toString()});
+  const result=await response.json();
+  if(!response.ok||!result.ok)throw new Error(result.message||'Catatan belum tersimpan.');
+  if(status)status.textContent='✓ Catatan tersimpan otomatis';
+ }
+ noteAreas.forEach(area=>{
+  area.addEventListener('input',()=>{
+   const oldTimer=noteTimers.get(area);if(oldTimer)clearTimeout(oldTimer);
+   const status=document.querySelector('[data-status-for="'+area.dataset.index+'"]');if(status)status.textContent='Menyimpan catatan…';
+   noteTimers.set(area,setTimeout(()=>saveCheckoutNote(area).catch(error=>{if(status)status.textContent=error.message||'Gagal menyimpan catatan.';}),450));
+  });
+  area.addEventListener('blur',()=>{const oldTimer=noteTimers.get(area);if(oldTimer)clearTimeout(oldTimer);saveCheckoutNote(area).catch(error=>{const status=document.querySelector('[data-status-for="'+area.dataset.index+'"]');if(status)status.textContent=error.message||'Gagal menyimpan catatan.';});});
+ });
+ const finalButton=document.querySelector('.checkout-final-continue');
+ const deliveryForm=document.getElementById('deliveryChoiceForm');
+ if(finalButton&&deliveryForm){
+  finalButton.addEventListener('click',async event=>{
+   if(finalButton.dataset.saving==='1')return;
+   event.preventDefault();finalButton.dataset.saving='1';finalButton.disabled=true;
+   const originalText=finalButton.innerHTML;finalButton.textContent='Menyimpan catatan…';
+   try{
+    noteAreas.forEach(area=>{const oldTimer=noteTimers.get(area);if(oldTimer)clearTimeout(oldTimer);});
+    await Promise.all(noteAreas.map(saveCheckoutNote));
+    finalButton.innerHTML=originalText;finalButton.disabled=false;finalButton.dataset.saving='0';
+    deliveryForm.requestSubmit(finalButton);
+   }catch(error){
+    finalButton.dataset.saving='0';finalButton.disabled=false;finalButton.innerHTML=originalText;
+    alert(error.message||'Catatan produk belum berhasil disimpan. Silakan coba lagi.');
+   }
+  });
+ }
 })();
 </script>
 <?php require_once __DIR__ . "/includes/footer.php"; ?>

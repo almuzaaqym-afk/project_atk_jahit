@@ -62,6 +62,12 @@ if (!$pesanan) {
     exit;
 }
 
+// Nama penyedia pembayaran tidak ditampilkan pada halaman pelanggan, termasuk catatan transaksi lama.
+if (isset($pesanan['catatan'])) {
+    $pesanan['catatan'] = preg_replace('/\s*(?:melalui\s+)?Xendit(?:\s+Sandbox)?/iu', '', (string)$pesanan['catatan']);
+    $pesanan['catatan'] = preg_replace('/\s+([,.])/u', '$1', trim((string)$pesanan['catatan']));
+}
+
 /* CEK STATUS PEMBAYARAN XENDIT UNTUK TOMBOL BAYAR ULANG */
 $payment_status_detail = '';
 $stmt_payment_detail = mysqli_prepare(
@@ -266,6 +272,10 @@ function classStatusDetail($status)
             .btn-back-order,.btn-location,.btn-chat-order,.btn-pay-order{width:100%}
         }
     </style>
+
+<style>
+.btn-tracking-open{display:inline-flex;align-items:center;justify-content:center;margin-top:12px;padding:10px 15px;border:0;border-radius:8px;background:#102a43;color:#fff;font-weight:700;cursor:pointer}.tracking-modal{display:none;position:fixed;inset:0;z-index:99999;background:rgba(12,28,42,.62);padding:18px;align-items:center;justify-content:center}.tracking-modal.show{display:flex}.tracking-dialog{width:100%;max-width:560px;max-height:85vh;overflow:auto;background:#fff;border-radius:16px;padding:22px;box-shadow:0 18px 50px rgba(0,0,0,.22)}.tracking-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;border-bottom:1px solid #e8edf1;padding-bottom:14px}.tracking-head h2{margin:0;color:#102a43;font-size:20px}.tracking-close{border:0;background:#eef2f5;border-radius:50%;width:34px;height:34px;font-size:21px;cursor:pointer}.tracking-sub{color:#788b9b;font-size:12px;margin-top:6px}.tracking-list{list-style:none;padding:6px 0 0;margin:0}.tracking-entry{position:relative;padding:0 0 23px 29px;border-left:2px solid #dce5ec;margin-left:8px}.tracking-entry:last-child{border-left-color:transparent;padding-bottom:0}.tracking-entry:before{content:'';position:absolute;left:-7px;top:1px;width:12px;height:12px;border-radius:50%;background:#c7a56a;border:2px solid #fff;box-shadow:0 0 0 1px #c7a56a}.tracking-entry strong{display:block;color:#102a43;font-size:14px}.tracking-entry small{display:block;color:#8293a2;font-size:11px;margin:4px 0}.tracking-entry p{margin:5px 0 0;color:#526779;font-size:13px;line-height:1.6;overflow-wrap:anywhere}.tracking-empty{padding:16px;background:#f5f8fa;color:#627d98;border-radius:9px}.tracking-refresh{font-size:11px;color:#8293a2;margin-top:14px}@media(max-width:600px){.tracking-dialog{padding:18px}.tracking-head h2{font-size:18px}}
+</style>
 </head>
 
 <body>
@@ -320,6 +330,7 @@ function classStatusDetail($status)
                 <?php if (($pesanan['metode_pengiriman'] ?? 'Pickup') === 'Kurir'): ?>
                     <h3>Informasi Pengiriman Kurir</h3>
                     <p>Tujuan: <strong><?= htmlspecialchars($pesanan['kelurahan_pengiriman'] ?? '-'); ?></strong><br>Alamat: <?= nl2br(htmlspecialchars($pesanan['alamat_pengiriman'] ?? '-')); ?><br>Ongkir: <strong>Rp <?= number_format((float)($pesanan['ongkir'] ?? 0),0,',','.'); ?></strong><br>Status pengiriman: <strong><?= htmlspecialchars($pesanan['status_pengiriman'] ?? 'Menunggu Pengiriman'); ?></strong><?php if (!empty($pesanan['nomor_resi'])): ?><br>Nomor resi: <strong><?= htmlspecialchars($pesanan['nomor_resi']); ?></strong><?php endif; ?></p>
+                    <button type="button" class="btn-tracking-open" id="openTrackingModal" data-order-id="<?= (int)$pesanan['id_pesanan']; ?>">Lihat Perjalanan Paket</button>
                 <?php else: ?>
                     <h3>Pengambilan di Toko</h3>
                     <p>Pesanan dapat diambil setelah status berubah menjadi <strong>Siap Diambil</strong>.</p>
@@ -546,6 +557,19 @@ function classStatusDetail($status)
     }
 
     setInterval(sinkronDetailPesanan, 4000);
+})();
+</script>
+
+<div class="tracking-modal" id="trackingModal" aria-hidden="true"><section class="tracking-dialog" role="dialog" aria-modal="true" aria-labelledby="trackingTitle"><header class="tracking-head"><div><h2 id="trackingTitle">Perjalanan Paket</h2><div class="tracking-sub" id="trackingOrderNumber"></div></div><button type="button" class="tracking-close" id="closeTrackingModal" aria-label="Tutup">&times;</button></header><div id="trackingContent" style="padding-top:16px"><div class="tracking-empty">Memuat riwayat perjalanan...</div></div><p class="tracking-refresh">Informasi diperbarui otomatis saat jendela ini terbuka.</p></section></div>
+<script>
+(function(){
+ const modal=document.getElementById('trackingModal'),close=document.getElementById('closeTrackingModal'),content=document.getElementById('trackingContent'),orderNo=document.getElementById('trackingOrderNumber');
+ if(!modal||!content)return;let timer=null;let currentOrderId=0;
+ function addText(tag,text,className){const el=document.createElement(tag);el.textContent=text||'';if(className)el.className=className;return el;}
+ async function load(){try{if(!currentOrderId)return;const r=await fetch('tracking_pesanan.php?id='+encodeURIComponent(currentOrderId),{cache:'no-store',credentials:'same-origin'});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.message||'Riwayat belum tersedia.');orderNo.textContent='Nomor pesanan: '+d.order.nomor_pesanan;content.innerHTML='';if(d.order.nomor_resi){const resi=addText('p','Nomor resi: '+d.order.nomor_resi);resi.style.cssText='font-size:12px;color:#627d98;margin:0 0 14px';content.appendChild(resi);}const list=document.createElement('ol');list.className='tracking-list';d.tracking.forEach(item=>{const li=document.createElement('li');li.className='tracking-entry';li.appendChild(addText('strong',item.status_pengiriman));let meta=item.created_at?new Date(item.created_at.replace(' ','T')).toLocaleString('id-ID',{dateStyle:'medium',timeStyle:'short'}):'Belum ada waktu pembaruan';if(item.nama_kurir)meta+=' · '+item.nama_kurir;li.appendChild(addText('small',meta));if(item.lokasi_text)li.appendChild(addText('p',item.lokasi_text));if(item.keterangan)li.appendChild(addText('p',item.keterangan));list.appendChild(li);});content.appendChild(list);}catch(e){content.innerHTML='';content.appendChild(addText('div',e.message,'tracking-empty'));}}
+ function show(){modal.classList.add('show');modal.setAttribute('aria-hidden','false');document.body.style.overflow='hidden';load();timer=setInterval(load,15000);}
+ function hide(){modal.classList.remove('show');modal.setAttribute('aria-hidden','true');document.body.style.overflow='';if(timer)clearInterval(timer);timer=null;}
+ document.addEventListener('click',function(event){const trigger=event.target.closest('#openTrackingModal');if(!trigger)return;currentOrderId=Number(trigger.dataset.orderId||0);if(currentOrderId>0)show();});if(close)close.addEventListener('click',hide);modal.addEventListener('click',e=>{if(e.target===modal)hide();});document.addEventListener('keydown',e=>{if(e.key==='Escape'&&modal.classList.contains('show'))hide();});
 })();
 </script>
 </body>

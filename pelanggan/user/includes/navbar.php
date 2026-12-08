@@ -81,6 +81,8 @@ if($foto_pelanggan!==""){
             <a href="<?= $base_url ?>/pelanggan/user/keranjang.php">Keranjang</a>
             <a href="<?= $base_url ?>/pelanggan/user/pesanan.php">Pesanan</a>
             <a href="<?= $base_url ?>/pelanggan/pages/lokasi.php">Lokasi</a>
+            <a href="<?= $base_url ?>/pelanggan/pages/blog.php">Blog</a>
+            <a href="<?= $base_url ?>/pelanggan/pages/faq.php">FAQ</a>
         </div>
 
         <div class="profile-dropdown">

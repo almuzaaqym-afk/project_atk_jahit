@@ -18,8 +18,9 @@ if (!in_array(strtoupper($row['payment_status']), ['PENDING','REQUIRES_ACTION'],
 }
 try {
     $result = xendit_simulate_payment($row['xendit_payment_request_id'], (int)round((float)$row['amount']));
-    echo json_encode(['message'=>'Simulasi pembayaran dikirim ke Xendit. Tunggu webhook.','result'=>$result]);
+    echo json_encode(['message'=>'Uji pembayaran berhasil dikirim. Menunggu konfirmasi status.']);
 } catch (Throwable $e) {
     http_response_code(502);
-    echo json_encode(['error'=>$e->getMessage()]);
+    error_log('[RANITA QRIS TEST] ' . $e->getMessage());
+    echo json_encode(['error'=>'Uji pembayaran tidak dapat diproses. Silakan coba kembali.']);
 }

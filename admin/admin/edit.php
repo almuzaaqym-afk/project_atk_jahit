@@ -188,7 +188,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         'Gudang',
         'Kasir',
         'Sales',
-        'Asisten'
+        'Asisten',
+        'Kurir'
 
     ];
 
@@ -1169,6 +1170,15 @@ unset($_SESSION['pesan_error']);
                                                 Asisten
                                             </option>
 
+                                            <option
+                                                value="Kurir"
+                                                <?= $admin['role'] === 'Kurir'
+                                                    ? 'selected'
+                                                    : ''; ?>
+                                            >
+                                                Kurir
+                                            </option>
+
                                         </select>
 
 
@@ -1215,6 +1225,11 @@ unset($_SESSION['pesan_error']);
                                     <li>
                                         <strong>Asisten</strong> —
                                         Dashboard dan laporan.
+                                    </li>
+
+                                    <li>
+                                        <strong>Kurir</strong> —
+                                        Hanya melihat pesanan yang ditugaskan dan memperbarui perjalanan pengiriman.
                                     </li>
 
                                 </ul>

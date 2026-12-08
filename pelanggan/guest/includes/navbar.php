@@ -21,6 +21,8 @@ $base_url = "/project_atk_jahit";
             <a href="<?= $base_url ?>/pelanggan/pages/katalog.php">Katalog</a>
             <a href="<?= $base_url ?>/pelanggan/pages/tentang.php">Tentang Kami</a>
             <a href="<?= $base_url ?>/pelanggan/pages/lokasi.php">Lokasi</a>
+            <a href="<?= $base_url ?>/pelanggan/pages/blog.php">Blog</a>
+            <a href="<?= $base_url ?>/pelanggan/pages/faq.php">FAQ</a>
         </div>
 
         <div class="guest-auth-actions">

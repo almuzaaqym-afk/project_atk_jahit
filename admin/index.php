@@ -7,6 +7,11 @@ if (!isset($_SESSION['id_admin'])) {
     exit;
 }
 
+if (strtolower(trim((string)($_SESSION['role_admin'] ?? ''))) === 'kurir') {
+    header("Location: pengiriman.php");
+    exit;
+}
+
 require_once "../config/koneksi.php";
 
 /* =========================================================

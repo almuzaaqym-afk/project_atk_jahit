@@ -1,82 +1,167 @@
+
 <?php
 session_start();
 
-if (!isset($_SESSION["id_pelanggan"])) {
-    header("Location: ../login.php");
+date_default_timezone_set('Asia/Jakarta');
+
+if (!isset($_SESSION['id_pelanggan'])) {
+    header('Location: ../login.php');
     exit;
 }
 
-require_once __DIR__ . "/../../config/koneksi.php";
+require_once __DIR__ . '/../../config/koneksi.php';
 
-$id_pelanggan = (int)$_SESSION["id_pelanggan"];
-
-/* AMBIL PESANAN PELANGGAN */
-$stmt = mysqli_prepare(
-    $conn,
-    "SELECT
-        p.id_pesanan,
-        p.nomor_pesanan,
-        p.tanggal_pesanan,
-        p.total_harga,
-        p.status_pesanan,
-        p.catatan,
-        COUNT(dp.id_pesanan) AS jumlah_item
-    FROM pesanan p
-    LEFT JOIN detail_pesanan dp
-        ON p.id_pesanan = dp.id_pesanan
-    WHERE p.id_pelanggan = ?
-    GROUP BY
-        p.id_pesanan,
-        p.nomor_pesanan,
-        p.tanggal_pesanan,
-        p.total_harga,
-        p.status_pesanan,
-        p.catatan
-    ORDER BY
-        p.tanggal_pesanan DESC,
-        p.id_pesanan DESC"
-);
-
+$id_pelanggan = (int) $_SESSION['id_pelanggan'];
 $pesanan = [];
+$pesanan_error = false;
+
+/*
+ * Data pembayaran dan pengiriman diambil langsung dari tabel pesanan.
+ * COUNT(DISTINCT id_produk) menghitung produk yang berbeda.
+ * SUM(jumlah) menghitung seluruh unit yang dibeli.
+ */
+$sql = "SELECT
+            p.id_pesanan,
+            p.nomor_pesanan,
+            p.tanggal_pesanan,
+            p.total_harga,
+            p.status_pesanan,
+            p.status_pembayaran,
+            p.status_pengiriman,
+            p.metode_pembayaran,
+            p.metode_pengiriman,
+            p.kelurahan_pengiriman,
+            p.alamat_pengiriman,
+            p.ongkir,
+            COALESCE((
+                SELECT COUNT(DISTINCT dp.id_produk)
+                FROM detail_pesanan dp
+                WHERE dp.id_pesanan = p.id_pesanan
+            ), 0) AS jumlah_produk_unik,
+            COALESCE((
+                SELECT SUM(dp.jumlah)
+                FROM detail_pesanan dp
+                WHERE dp.id_pesanan = p.id_pesanan
+            ), 0) AS jumlah_unit
+        FROM pesanan p
+        WHERE p.id_pelanggan = ?
+        ORDER BY p.tanggal_pesanan DESC, p.id_pesanan DESC";
+
+$stmt = mysqli_prepare($conn, $sql);
 
 if ($stmt) {
-    mysqli_stmt_bind_param($stmt, "i", $id_pelanggan);
-    mysqli_stmt_execute($stmt);
+    mysqli_stmt_bind_param($stmt, 'i', $id_pelanggan);
 
-    $result = mysqli_stmt_get_result($stmt);
+    if (mysqli_stmt_execute($stmt)) {
+        $result = mysqli_stmt_get_result($stmt);
 
-    while ($row = mysqli_fetch_assoc($result)) {
-        $pesanan[] = $row;
+        if ($result) {
+            while ($row = mysqli_fetch_assoc($result)) {
+                $pesanan[] = $row;
+            }
+        } else {
+            $pesanan_error = true;
+        }
+    } else {
+        $pesanan_error = true;
     }
 
     mysqli_stmt_close($stmt);
+} else {
+    $pesanan_error = true;
 }
 
-/* STATUS PESANAN */
-function classStatus($status)
+function pesanan_escape($value)
 {
+    return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
+}
+
+function pesanan_status_class($status)
+{
+    $status = strtolower(trim((string) $status));
+
     switch ($status) {
-        case 'Menunggu Pembayaran':
+        case 'menunggu pembayaran':
             return 'status-menunggu';
 
-        case 'Menunggu Verifikasi':
+        case 'menunggu verifikasi':
             return 'status-verifikasi';
 
-        case 'Diproses':
+        case 'diproses':
             return 'status-proses';
 
-        case 'Siap Diambil':
+        case 'siap diambil':
+        case 'siap dikirim':
+        case 'menunggu pengiriman':
             return 'status-siap';
 
-        case 'Selesai':
+        case 'dalam pengiriman':
+            return 'status-kirim';
+
+        case 'selesai':
             return 'status-selesai';
 
-        case 'Dibatalkan':
+        case 'dibatalkan':
+        case 'dibatalkan otomatis':
             return 'status-batal';
 
         default:
-            return 'status-menunggu';
+            return 'status-default';
     }
+}
+
+/* FORMAT METODE PEMBAYARAN */
+function pesanan_label_pembayaran($metode)
+{
+    $metode = trim((string) $metode);
+
+    // Hilangkan nama penyedia apabila pernah tersimpan pada data lama.
+    $metode = preg_replace(
+        '/\s*(?:melalui\s+)?Xendit(?:\s+Sandbox)?\s*/iu',
+        ' ',
+        $metode
+    );
+
+    $metode = trim(preg_replace('/\s+/', ' ', (string) $metode));
+
+    if ($metode === '') {
+        return 'Belum ditentukan';
+    }
+
+    $normal = strtoupper($metode);
+
+    if ($normal === 'COD') {
+        return 'COD (Bayar di Tempat)';
+    }
+
+    if ($normal === 'QRIS') {
+        return 'QRIS';
+    }
+
+    return $metode;
+}
+
+/* FORMAT METODE PENGIRIMAN */
+function pesanan_label_pengiriman($metode)
+{
+    $metode = trim((string) $metode);
+
+    if (
+        $metode === '' ||
+        strcasecmp($metode, 'Pickup') === 0 ||
+        strcasecmp($metode, 'Pickup di Toko') === 0
+    ) {
+        return 'Pickup di Toko';
+    }
+
+    if (
+        strcasecmp($metode, 'Kurir') === 0 ||
+        strcasecmp($metode, 'Delivery') === 0
+    ) {
+        return 'Diantar Kurir';
+    }
+
+    return $metode;
 }
 ?>
 <!DOCTYPE html>
@@ -85,6 +170,7 @@ function classStatus($status)
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="theme-color" content="#102a43">
+
     <title>Pesanan Saya | Toko ATK &amp; Alat Jahit</title>
 
     <style>
@@ -92,8 +178,7 @@ function classStatus($status)
             box-sizing: border-box;
         }
 
-        html,
-        body {
+        html, body {
             margin: 0;
             padding: 0;
             width: 100%;
@@ -103,6 +188,7 @@ function classStatus($status)
 
         body {
             min-width: 0;
+            background: #f4f7fa;
         }
 
         .section {
@@ -143,7 +229,7 @@ function classStatus($status)
 
         .order-list {
             width: 100%;
-            max-width: 950px;
+            max-width: 1050px;
             margin: 30px auto;
             display: flex;
             flex-direction: column;
@@ -153,14 +239,15 @@ function classStatus($status)
         .order-card {
             min-width: 0;
             background: #fff;
-            border: 1px solid #e5e7eb;
-            border-radius: 14px;
+            border: 1px solid #e5eaf0;
+            border-radius: 16px;
             padding: 22px;
-            transition: box-shadow .2s;
+            transition: box-shadow .2s, transform .2s;
         }
 
         .order-card:hover {
-            box-shadow: 0 8px 25px rgba(16, 42, 67, .08);
+            box-shadow: 0 8px 25px rgba(16,42,67,.08);
+            transform: translateY(-1px);
         }
 
         .order-header {
@@ -187,13 +274,17 @@ function classStatus($status)
         }
 
         .order-status {
-            display: inline-block;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
             max-width: 100%;
             padding: 7px 12px;
             border-radius: 20px;
             font-size: 11px;
             font-weight: 700;
-            white-space: nowrap;
+            line-height: 1.4;
+            white-space: normal;
+            text-align: center;
         }
 
         .status-menunggu {
@@ -216,6 +307,11 @@ function classStatus($status)
             color: #28734a;
         }
 
+        .status-kirim {
+            background: #e6f6ff;
+            color: #075985;
+        }
+
         .status-selesai {
             background: #dff6e8;
             color: #1f6b40;
@@ -224,6 +320,11 @@ function classStatus($status)
         .status-batal {
             background: #fde8e8;
             color: #b83232;
+        }
+
+        .status-default {
+            background: #edf0f2;
+            color: #52606d;
         }
 
         .order-info {
@@ -249,6 +350,15 @@ function classStatus($status)
             display: block;
             color: #102a43;
             font-size: 14px;
+            line-height: 1.5;
+            overflow-wrap: anywhere;
+        }
+
+        .order-info-item small {
+            display: block;
+            margin-top: 4px;
+            color: #829ab1;
+            font-size: 11px;
             line-height: 1.5;
             overflow-wrap: anywhere;
         }
@@ -279,13 +389,13 @@ function classStatus($status)
             display: inline-flex;
             justify-content: center;
             align-items: center;
-            min-height: 40px;
-            padding: 10px 17px;
+            min-height: 42px;
+            padding: 10px 18px;
             background: #102a43;
             color: #fff;
             text-decoration: none;
             border: 0;
-            border-radius: 8px;
+            border-radius: 9px;
             font-size: 12px;
             font-weight: 700;
             text-align: center;
@@ -340,12 +450,25 @@ function classStatus($status)
 
         .order-success {
             width: 100%;
-            max-width: 950px;
+            max-width: 1050px;
             margin: 20px auto;
             padding: 14px 18px;
             background: #e9f8ef;
             color: #28734a;
             border: 1px solid #c8ead6;
+            border-radius: 10px;
+            font-size: 13px;
+            line-height: 1.6;
+        }
+
+        .order-error {
+            width: 100%;
+            max-width: 1050px;
+            margin: 20px auto;
+            padding: 14px 18px;
+            background: #fff0f0;
+            color: #a12626;
+            border: 1px solid #f1caca;
             border-radius: 10px;
             font-size: 13px;
             line-height: 1.6;
@@ -400,10 +523,6 @@ function classStatus($status)
             .btn-detail-order {
                 padding: 10px 13px;
             }
-
-            .order-success {
-                margin: 15px auto;
-            }
         }
 
         @media (max-width: 450px) {
@@ -433,11 +552,6 @@ function classStatus($status)
                 font-size: 13px;
             }
 
-            .order-status {
-                white-space: normal;
-                line-height: 1.4;
-            }
-
             .order-footer {
                 flex-direction: column;
                 align-items: stretch;
@@ -462,135 +576,232 @@ function classStatus($status)
                 margin: 25px auto;
                 padding: 30px 18px;
             }
-
-            .order-empty h2 {
-                font-size: 21px;
-            }
-
-            .order-success {
-                padding: 12px;
-                font-size: 12px;
-            }
         }
     </style>
 </head>
 
 <body>
-    <?php require_once __DIR__ . "/includes/navbar.php"; ?>
+
+    <?php require_once __DIR__ . '/includes/navbar.php'; ?>
 
     <main>
         <section class="section">
+
             <div class="section-heading">
                 <span class="eyebrow">PESANAN SAYA</span>
                 <h1>Pesanan Saya</h1>
-                <p>Lihat pesanan dan status pengambilan kamu.</p>
+                <p>Lihat rincian pesanan, metode pembayaran, dan status pengiriman kamu.</p>
             </div>
 
-            <?php if (isset($_GET['success']) && $_GET['success'] == '1'): ?>
+            <?php if (isset($_GET['success']) && $_GET['success'] === '1'): ?>
                 <div class="order-success">
-                    Pesanan berhasil dibuat. Silakan tunggu proses pesanan sesuai status yang ditampilkan.
+                    Pesanan berhasil dibuat. Silakan lihat metode pembayaran dan status pengiriman pada rincian pesanan.
+                </div>
+            <?php endif; ?>
+
+            <?php if ($pesanan_error): ?>
+                <div class="order-error">
+                    Data pesanan belum dapat dimuat. Silakan muat ulang halaman.
+                    Jika masalah berlanjut, hubungi admin toko.
                 </div>
             <?php endif; ?>
 
             <div id="orderLiveContent">
-                <?php if (empty($pesanan)): ?>
+
+                <?php if (!$pesanan_error && empty($pesanan)): ?>
+
                     <div class="order-empty">
                         <h2>Belum Ada Pesanan</h2>
                         <p>Kamu belum memiliki pesanan. Yuk pilih produk yang ingin dibeli.</p>
                         <a href="../pages/katalog.php" class="btn-primary">Lihat Katalog</a>
                     </div>
-                <?php else: ?>
+
+                <?php elseif (!$pesanan_error): ?>
+
                     <div class="order-list">
+
                         <?php foreach ($pesanan as $order): ?>
+
+                            <?php
+                                $jumlahProdukUnik = (int) ($order['jumlah_produk_unik'] ?? 0);
+                                $jumlahUnit = (int) ($order['jumlah_unit'] ?? 0);
+
+                                $metodeBayar = pesanan_label_pembayaran(
+                                    $order['metode_pembayaran'] ?? ''
+                                );
+
+                                $metodeKirimRaw = trim(
+                                    (string) ($order['metode_pengiriman'] ?? '')
+                                );
+
+                                $metodeKirim = pesanan_label_pengiriman(
+                                    $metodeKirimRaw
+                                );
+
+                                $isKurir = (
+                                    strcasecmp($metodeKirimRaw, 'Kurir') === 0 ||
+                                    strcasecmp($metodeKirimRaw, 'Delivery') === 0
+                                );
+
+                                $kelurahanKirim = trim(
+                                    (string) ($order['kelurahan_pengiriman'] ?? '')
+                                );
+
+                                $statusBayar = trim(
+                                    (string) ($order['status_pembayaran'] ?? '')
+                                );
+
+                                $statusKirim = trim(
+                                    (string) ($order['status_pengiriman'] ?? '')
+                                );
+                            ?>
+
                             <article class="order-card">
+
                                 <div class="order-header">
+
                                     <div>
                                         <div class="order-number">
-                                            <?= htmlspecialchars($order['nomor_pesanan'], ENT_QUOTES, 'UTF-8'); ?>
+                                            <?= pesanan_escape($order['nomor_pesanan'] ?? '-'); ?>
                                         </div>
+
                                         <div class="order-date">
-                                            <?= !empty($order['tanggal_pesanan']) ? date('d M Y, H:i', strtotime($order['tanggal_pesanan'])) : '-'; ?>
+                                            <?= !empty($order['tanggal_pesanan'])
+                                                ? date('d M Y, H:i', strtotime($order['tanggal_pesanan'])) . ' WIB'
+                                                : '-'; ?>
                                         </div>
                                     </div>
 
-                                    <span class="order-status <?= classStatus($order['status_pesanan']); ?>">
-                                        <?= htmlspecialchars($order['status_pesanan'], ENT_QUOTES, 'UTF-8'); ?>
+                                    <span class="order-status <?= pesanan_status_class($order['status_pesanan'] ?? ''); ?>">
+                                        <?= pesanan_escape($order['status_pesanan'] ?? 'Status belum tersedia'); ?>
                                     </span>
+
                                 </div>
 
                                 <div class="order-info">
+
                                     <div class="order-info-item">
-                                        <span>Jumlah Produk</span>
-                                        <strong><?= (int)$order['jumlah_item']; ?> produk</strong>
+                                        <span>Produk Berbeda</span>
+                                        <strong><?= $jumlahProdukUnik; ?> produk</strong>
+                                        <small><?= $jumlahUnit; ?> unit seluruhnya</small>
                                     </div>
 
                                     <div class="order-info-item">
                                         <span>Metode Pembayaran</span>
-                                        <strong>QRIS</strong>
+                                        <strong><?= pesanan_escape($metodeBayar); ?></strong>
+
+                                        <?php if ($statusBayar !== ''): ?>
+                                            <small>Status: <?= pesanan_escape($statusBayar); ?></small>
+                                        <?php endif; ?>
                                     </div>
 
                                     <div class="order-info-item">
-                                        <span>Pengambilan</span>
-                                        <strong>Pickup di Toko</strong>
+                                        <span>Metode Pengiriman</span>
+                                        <strong><?= pesanan_escape($metodeKirim); ?></strong>
+
+                                        <?php if ($isKurir): ?>
+
+                                            <?php if ($kelurahanKirim !== ''): ?>
+                                                <small>
+                                                    Tujuan: <?= pesanan_escape($kelurahanKirim); ?>
+                                                </small>
+                                            <?php endif; ?>
+
+                                            <?php if ($statusKirim !== ''): ?>
+                                                <small>
+                                                    Status: <?= pesanan_escape($statusKirim); ?>
+                                                </small>
+                                            <?php endif; ?>
+
+                                        <?php else: ?>
+
+                                            <small>Barang diambil langsung di toko</small>
+
+                                        <?php endif; ?>
                                     </div>
+
                                 </div>
 
                                 <div class="order-footer">
+
                                     <div>
-                                        <div class="order-items">Total Pesanan</div>
+                                        <div class="order-items">Total Pembayaran</div>
+
                                         <div class="order-total">
-                                            Rp <?= number_format((float)$order['total_harga'], 0, ',', '.'); ?>
+                                            Rp <?= number_format(
+                                                (float) ($order['total_harga'] ?? 0),
+                                                0,
+                                                ',',
+                                                '.'
+                                            ); ?>
                                         </div>
                                     </div>
 
                                     <a
-                                        href="detail_pesanan.php?id=<?= (int)$order['id_pesanan']; ?>"
+                                        href="detail_pesanan.php?id=<?= (int) $order['id_pesanan']; ?>"
                                         class="btn-detail-order"
                                     >
                                         Lihat Detail
                                     </a>
+
                                 </div>
+
                             </article>
+
                         <?php endforeach; ?>
+
                     </div>
+
                 <?php endif; ?>
+
             </div>
+
         </section>
     </main>
 
-    <?php require_once __DIR__ . "/includes/footer.php"; ?>
+    <?php require_once __DIR__ . '/includes/footer.php'; ?>
 
     <script>
-    /* SINKRONISASI PESANAN OTOMATIS */
+    /*
+     * Sinkronkan status dan metode pesanan secara berkala.
+     * Tidak perlu memuat ulang seluruh halaman.
+     */
     (function () {
-        const orderContainer = document.getElementById("orderLiveContent");
 
-        if (!orderContainer) {
+        const container = document.getElementById('orderLiveContent');
+
+        if (!container) {
             return;
         }
 
-        let sedangMemuatPesanan = false;
+        let sedangMemuat = false;
 
         async function sinkronPesanan() {
+
             if (
-                sedangMemuatPesanan ||
-                document.visibilityState !== "visible"
+                sedangMemuat ||
+                document.visibilityState !== 'visible'
             ) {
                 return;
             }
 
-            sedangMemuatPesanan = true;
+            sedangMemuat = true;
 
             try {
+
                 const url = new URL(window.location.href);
-                url.searchParams.set("_live_orders", Date.now().toString());
+
+                url.searchParams.set(
+                    '_live_orders',
+                    Date.now().toString()
+                );
 
                 const response = await fetch(url.toString(), {
-                    method: "GET",
-                    credentials: "same-origin",
-                    cache: "no-store",
+                    method: 'GET',
+                    credentials: 'same-origin',
+                    cache: 'no-store',
                     headers: {
-                        "X-Requested-With": "XMLHttpRequest"
+                        'X-Requested-With': 'XMLHttpRequest'
                     }
                 });
 
@@ -599,29 +810,44 @@ function classStatus($status)
                 }
 
                 const html = await response.text();
-                const parser = new DOMParser();
-                const halamanBaru = parser.parseFromString(html, "text/html");
-                const kontenBaru = halamanBaru.getElementById("orderLiveContent");
 
-                if (!kontenBaru) {
-                    return;
-                }
+                const parser = new DOMParser();
+
+                const page = parser.parseFromString(
+                    html,
+                    'text/html'
+                );
+
+                const newContainer = page.getElementById(
+                    'orderLiveContent'
+                );
 
                 if (
-                    orderContainer.innerHTML.trim() !==
-                    kontenBaru.innerHTML.trim()
+                    newContainer &&
+                    container.innerHTML.trim() !==
+                    newContainer.innerHTML.trim()
                 ) {
-                    orderContainer.innerHTML = kontenBaru.innerHTML;
+                    container.innerHTML = newContainer.innerHTML;
                 }
+
             } catch (error) {
-                console.error("Gagal menyinkronkan pesanan:", error);
+
+                console.error(
+                    'Gagal menyinkronkan daftar pesanan:',
+                    error
+                );
+
             } finally {
-                sedangMemuatPesanan = false;
+
+                sedangMemuat = false;
+
             }
         }
 
-        setInterval(sinkronPesanan, 4000);
+        window.setInterval(sinkronPesanan, 10000);
+
     })();
     </script>
+
 </body>
 </html>
