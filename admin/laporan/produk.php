@@ -41,58 +41,22 @@ if ($tanggal_mulai > $tanggal_akhir) {
     ];
 }
 
-/* DATA PRODUK TERLARIS */
+/* DATA PRODUK TERLARIS - MEMBACA HARGA HISTORIS DAN VARIAN */
 $query_produk = "
     SELECT
         p.id_produk,
         p.nama_produk,
-        COALESCE(dp.id_varian, 0) AS id_varian,
-        CASE
-            WHEN COALESCE(dp.id_varian, 0) > 0 THEN
-                COALESCE(
-                    pv.nama_varian,
-                    MAX(NULLIF(TRIM(dp.nama_varian), '')),
-                    'Varian tidak diketahui'
-                )
-            ELSE ''
-        END AS nama_varian,
+        p.harga AS harga_produk,
         p.stok AS stok_produk,
-        CASE
-            WHEN COALESCE(dp.id_varian, 0) > 0 THEN COALESCE(pv.stok, 0)
-            ELSE p.stok
-        END AS stok,
         k.nama_kategori,
-        COALESCE(SUM(dp.jumlah), 0) AS total_terjual,
-        ROUND(
-            SUM(
-                CASE
-                    WHEN COALESCE(dp.subtotal, 0) > 0 THEN dp.subtotal
-                    ELSE
-                        COALESCE(
-                            NULLIF(dp.harga, 0),
-                            NULLIF(pv.harga, 0),
-                            NULLIF(p.harga, 0),
-                            0
-                        ) * dp.jumlah
-                END
-            ),
-            2
-        ) AS total_pendapatan,
-        ROUND(
-            SUM(
-                CASE
-                    WHEN COALESCE(dp.subtotal, 0) > 0 THEN dp.subtotal
-                    ELSE
-                        COALESCE(
-                            NULLIF(dp.harga, 0),
-                            NULLIF(pv.harga, 0),
-                            NULLIF(p.harga, 0),
-                            0
-                        ) * dp.jumlah
-                END
-            ) / NULLIF(SUM(dp.jumlah), 0),
-            2
-        ) AS harga
+        dp.id_varian,
+        dp.nama_varian AS nama_varian_snapshot,
+        dp.jumlah,
+        dp.harga AS harga_transaksi,
+        dp.subtotal AS subtotal_transaksi,
+        pv.nama_varian AS nama_varian_master,
+        pv.harga AS harga_varian,
+        pv.stok AS stok_varian
     FROM detail_pesanan dp
     INNER JOIN pesanan ps
         ON dp.id_pesanan = ps.id_pesanan
@@ -105,50 +69,131 @@ $query_produk = "
         ON p.id_kategori = k.id_kategori
     WHERE DATE(ps.tanggal_pesanan) BETWEEN ? AND ?
       AND ps.status_pesanan <> 'Dibatalkan'
-    GROUP BY
-        p.id_produk,
-        p.nama_produk,
-        COALESCE(dp.id_varian, 0),
-        pv.nama_varian,
-        p.harga,
-        p.stok,
-        pv.harga,
-        pv.stok,
-        k.nama_kategori
-    ORDER BY
-        total_terjual DESC,
-        total_pendapatan DESC
+    ORDER BY p.nama_produk ASC, dp.id_varian ASC, dp.nama_varian ASC
 ";
 
-$stmt = mysqli_prepare($conn, $query_produk);
-
+$detail_penjualan = [];
 $data_produk = [];
 $total_produk_terjual = 0;
 $total_unit_terjual = 0;
 $total_pendapatan = 0;
 
+$stmt = mysqli_prepare($conn, $query_produk);
+
 if ($stmt) {
-    mysqli_stmt_bind_param(
-        $stmt,
-        "ss",
-        $tanggal_mulai,
-        $tanggal_akhir
-    );
+    mysqli_stmt_bind_param($stmt, "ss", $tanggal_mulai, $tanggal_akhir);
 
-    mysqli_stmt_execute($stmt);
-    $result = mysqli_stmt_get_result($stmt);
+    if (mysqli_stmt_execute($stmt)) {
+        $result = mysqli_stmt_get_result($stmt);
 
-    while ($row = mysqli_fetch_assoc($result)) {
-        $data_produk[] = $row;
-        $total_produk_terjual++;
-        $total_unit_terjual += (int) $row['total_terjual'];
-        $total_pendapatan += (float) $row['total_pendapatan'];
+        if ($result) {
+            while ($row = mysqli_fetch_assoc($result)) {
+                $detail_penjualan[] = $row;
+            }
+            mysqli_free_result($result);
+        } else {
+            error_log("Laporan produk: hasil query tidak dapat dibaca: " . mysqli_stmt_error($stmt));
+        }
+    } else {
+        error_log("Laporan produk: query gagal dijalankan: " . mysqli_stmt_error($stmt));
     }
 
     mysqli_stmt_close($stmt);
 } else {
-    error_log("Query laporan produk gagal: " . mysqli_error($conn));
+    error_log("Laporan produk: query gagal disiapkan: " . mysqli_error($conn));
 }
+
+/*
+ * Satukan detail transaksi per produk/varian.
+ * Harga historis transaksi menjadi sumber utama. Jika kosong/nol,
+ * gunakan harga varian saat ini, lalu harga produk sebagai fallback.
+ * Tidak ada UPDATE ke tabel produk atau produk_varian.
+ */
+foreach ($detail_penjualan as $detail) {
+    $idProduk = (int)($detail['id_produk'] ?? 0);
+    $idVarian = (int)($detail['id_varian'] ?? 0);
+    $namaVarianSnapshot = trim((string)($detail['nama_varian_snapshot'] ?? ''));
+
+    if ($idVarian > 0) {
+        $keyVarian = 'v:' . $idVarian;
+    } elseif ($namaVarianSnapshot !== '') {
+        $keyVarian = 'n:' . strtolower($namaVarianSnapshot);
+    } else {
+        $keyVarian = 'p';
+    }
+
+    $key = $idProduk . ':' . $keyVarian;
+    $jumlah = max(0, (int)($detail['jumlah'] ?? 0));
+    $subtotalTransaksi = (float)($detail['subtotal_transaksi'] ?? 0);
+
+    $hargaTransaksi = (float)($detail['harga_transaksi'] ?? 0);
+    $hargaVarian = (float)($detail['harga_varian'] ?? 0);
+    $hargaProduk = (float)($detail['harga_produk'] ?? 0);
+
+    if ($hargaTransaksi > 0) {
+        $hargaSatuan = $hargaTransaksi;
+    } elseif ($subtotalTransaksi > 0 && $jumlah > 0) {
+        $hargaSatuan = $subtotalTransaksi / $jumlah;
+    } elseif ($hargaVarian > 0) {
+        $hargaSatuan = $hargaVarian;
+    } elseif ($hargaProduk > 0) {
+        $hargaSatuan = $hargaProduk;
+    } else {
+        $hargaSatuan = 0;
+    }
+
+    $pendapatanBaris = $subtotalTransaksi > 0
+        ? $subtotalTransaksi
+        : ($hargaSatuan * $jumlah);
+
+    if (!isset($data_produk[$key])) {
+        $namaVarianMaster = trim((string)($detail['nama_varian_master'] ?? ''));
+        $namaVarian = $idVarian > 0
+            ? ($namaVarianMaster !== '' ? $namaVarianMaster : ($namaVarianSnapshot !== '' ? $namaVarianSnapshot : 'Varian tidak diketahui'))
+            : $namaVarianSnapshot;
+
+        $stok = $idVarian > 0
+            ? (int)($detail['stok_varian'] ?? 0)
+            : (int)($detail['stok_produk'] ?? 0);
+
+        $data_produk[$key] = [
+            'id_produk' => $idProduk,
+            'id_varian' => $idVarian > 0 ? $idVarian : null,
+            'nama_produk' => (string)($detail['nama_produk'] ?? '-'),
+            'nama_varian' => $namaVarian,
+            'nama_kategori' => (string)($detail['nama_kategori'] ?? 'Tanpa Kategori'),
+            'stok' => $stok,
+            'total_terjual' => 0,
+            'total_pendapatan' => 0.0,
+            'harga' => 0.0,
+        ];
+    }
+
+    $data_produk[$key]['total_terjual'] += $jumlah;
+    $data_produk[$key]['total_pendapatan'] += $pendapatanBaris;
+}
+
+$data_produk = array_values($data_produk);
+
+foreach ($data_produk as &$produkLaporan) {
+    $qtyLaporan = (int)$produkLaporan['total_terjual'];
+    $produkLaporan['harga'] = $qtyLaporan > 0
+        ? ((float)$produkLaporan['total_pendapatan'] / $qtyLaporan)
+        : 0;
+    $total_unit_terjual += $qtyLaporan;
+    $total_pendapatan += (float)$produkLaporan['total_pendapatan'];
+}
+unset($produkLaporan);
+
+$total_produk_terjual = count($data_produk);
+
+usort($data_produk, function ($a, $b) {
+    $selisihTerjual = (int)$b['total_terjual'] <=> (int)$a['total_terjual'];
+    if ($selisihTerjual !== 0) {
+        return $selisihTerjual;
+    }
+    return (float)$b['total_pendapatan'] <=> (float)$a['total_pendapatan'];
+});
 
 /* PRODUK TERLARIS */
 $produk_terlaris = $data_produk[0] ?? null;
@@ -502,7 +547,7 @@ foreach ($data_produk as $produk) {
                 font-size: 23px;
             }
         }
-        .harga-belum-diatur{display:inline-block;padding:4px 7px;border-radius:5px;background:#fff4d6;color:#8a6500;font-size:11px;font-weight:700;}
+            .harga-belum-diatur{display:inline-block;padding:4px 7px;border-radius:5px;background:#fff4d6;color:#8a6500;font-size:11px;font-weight:700;}
         .laporan-varian-label{display:block;margin-top:4px;color:#627d98;font-size:11px;font-weight:500;line-height:1.45;overflow-wrap:anywhere;}
     </style>
 </head>
@@ -613,9 +658,7 @@ foreach ($data_produk as $produk) {
                                             'UTF-8'
                                         ); ?>
                                         <?php if (!empty($produk_terlaris['nama_varian'])): ?>
-                                            <small class="laporan-varian-label">
-                                                Varian: <?= htmlspecialchars($produk_terlaris['nama_varian'], ENT_QUOTES, 'UTF-8'); ?>
-                                            </small>
+                                            <small class="laporan-varian-label">Varian: <?= htmlspecialchars($produk_terlaris['nama_varian'], ENT_QUOTES, 'UTF-8'); ?></small>
                                         <?php endif; ?>
                                     </strong>
 
@@ -642,9 +685,7 @@ foreach ($data_produk as $produk) {
                                             'UTF-8'
                                         ); ?>
                                         <?php if (!empty($produk_pendapatan_terbesar['nama_varian'])): ?>
-                                            <small class="laporan-varian-label">
-                                                Varian: <?= htmlspecialchars($produk_pendapatan_terbesar['nama_varian'], ENT_QUOTES, 'UTF-8'); ?>
-                                            </small>
+                                            <small class="laporan-varian-label">Varian: <?= htmlspecialchars($produk_pendapatan_terbesar['nama_varian'], ENT_QUOTES, 'UTF-8'); ?></small>
                                         <?php endif; ?>
                                     </strong>
 
@@ -719,9 +760,7 @@ foreach ($data_produk as $produk) {
                                                     ); ?>
                                                 </strong>
                                                 <?php if (!empty($produk['nama_varian'])): ?>
-                                                    <small class="laporan-varian-label">
-                                                        Varian: <?= htmlspecialchars($produk['nama_varian'], ENT_QUOTES, 'UTF-8'); ?>
-                                                    </small>
+                                                    <small class="laporan-varian-label">Varian: <?= htmlspecialchars($produk['nama_varian'], ENT_QUOTES, 'UTF-8'); ?></small>
                                                 <?php endif; ?>
                                             </td>
 
@@ -737,14 +776,9 @@ foreach ($data_produk as $produk) {
 
                                             <td>
                                                 <?php if ((float)($produk['harga'] ?? 0) > 0): ?>
-                                                    Rp <?= number_format(
-                                                        (float)$produk['harga'],
-                                                        0,
-                                                        ',',
-                                                        '.'
-                                                    ); ?>
+                                                    Rp <?= number_format((float)$produk['harga'], 0, ',', '.'); ?>
                                                 <?php else: ?>
-                                                    <span class="harga-belum-diatur">Belum diatur</span>
+                                                    <span class="harga-belum-diatur">Belum terdeteksi</span>
                                                 <?php endif; ?>
                                             </td>
 

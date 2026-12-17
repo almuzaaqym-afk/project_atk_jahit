@@ -506,55 +506,26 @@ try {
             . $tanggal_mulai . '-sd-'
             . $tanggal_akhir . '.pdf';
 
-        $baris = pdfAmbilSemuaTanggal(
+        /*
+         * Ambil detail transaksi tanpa agregasi SQL. Cara ini menghindari
+         * ketergantungan pada ONLY_FULL_GROUP_BY di konfigurasi hosting.
+         */
+        $detailPenjualan = pdfAmbilSemuaTanggal(
             $conn,
             "SELECT
                 p.id_produk,
                 p.nama_produk,
-                COALESCE(dp.id_varian, 0) AS id_varian,
-                CASE
-                    WHEN COALESCE(dp.id_varian, 0) > 0 THEN
-                        COALESCE(
-                            pv.nama_varian,
-                            MAX(NULLIF(TRIM(dp.nama_varian), '')),
-                            'Varian tidak diketahui'
-                        )
-                    ELSE ''
-                END AS nama_varian,
-                CASE
-                    WHEN COALESCE(dp.id_varian, 0) > 0 THEN COALESCE(pv.stok, 0)
-                    ELSE p.stok
-                END AS stok,
+                p.harga AS harga_produk,
+                p.stok AS stok_produk,
                 k.nama_kategori,
-                COALESCE(SUM(dp.jumlah), 0) AS total_terjual,
-                ROUND(
-                    SUM(
-                        CASE
-                            WHEN COALESCE(dp.subtotal, 0) > 0 THEN dp.subtotal
-                            ELSE COALESCE(
-                                NULLIF(dp.harga, 0),
-                                NULLIF(pv.harga, 0),
-                                NULLIF(p.harga, 0),
-                                0
-                            ) * dp.jumlah
-                        END
-                    ),
-                    2
-                ) AS total_pendapatan,
-                ROUND(
-                    SUM(
-                        CASE
-                            WHEN COALESCE(dp.subtotal, 0) > 0 THEN dp.subtotal
-                            ELSE COALESCE(
-                                NULLIF(dp.harga, 0),
-                                NULLIF(pv.harga, 0),
-                                NULLIF(p.harga, 0),
-                                0
-                            ) * dp.jumlah
-                        END
-                    ) / NULLIF(SUM(dp.jumlah), 0),
-                    2
-                ) AS harga
+                dp.id_varian,
+                dp.nama_varian AS nama_varian_snapshot,
+                dp.jumlah,
+                dp.harga AS harga_transaksi,
+                dp.subtotal AS subtotal_transaksi,
+                pv.nama_varian AS nama_varian_master,
+                pv.harga AS harga_varian,
+                pv.stok AS stok_varian
              FROM detail_pesanan dp
              INNER JOIN pesanan ps
                 ON dp.id_pesanan = ps.id_pesanan
@@ -566,21 +537,94 @@ try {
              LEFT JOIN kategori k
                 ON p.id_kategori = k.id_kategori
              WHERE DATE(ps.tanggal_pesanan) BETWEEN ? AND ?
-               AND ps.status_pesanan != 'Dibatalkan'
-             GROUP BY
-                p.id_produk,
-                p.nama_produk,
-                COALESCE(dp.id_varian, 0),
-                pv.nama_varian,
-                p.harga,
-                p.stok,
-                pv.harga,
-                pv.stok,
-                k.nama_kategori
-             ORDER BY total_terjual DESC, total_pendapatan DESC",
+               AND ps.status_pesanan <> 'Dibatalkan'
+             ORDER BY p.nama_produk ASC, dp.id_varian ASC, dp.nama_varian ASC",
             $tanggal_mulai,
             $tanggal_akhir
         );
+
+        $produkTeragregasi = [];
+
+        foreach ($detailPenjualan as $detail) {
+            $idProduk = (int)($detail['id_produk'] ?? 0);
+            $idVarian = (int)($detail['id_varian'] ?? 0);
+            $namaVarianSnapshot = trim((string)($detail['nama_varian_snapshot'] ?? ''));
+
+            if ($idVarian > 0) {
+                $keyVarian = 'v:' . $idVarian;
+            } elseif ($namaVarianSnapshot !== '') {
+                $keyVarian = 'n:' . strtolower($namaVarianSnapshot);
+            } else {
+                $keyVarian = 'p';
+            }
+
+            $key = $idProduk . ':' . $keyVarian;
+            $jumlah = max(0, (int)($detail['jumlah'] ?? 0));
+            $subtotalTransaksi = (float)($detail['subtotal_transaksi'] ?? 0);
+            $hargaTransaksi = (float)($detail['harga_transaksi'] ?? 0);
+            $hargaVarian = (float)($detail['harga_varian'] ?? 0);
+            $hargaProduk = (float)($detail['harga_produk'] ?? 0);
+
+            if ($hargaTransaksi > 0) {
+                $hargaSatuan = $hargaTransaksi;
+            } elseif ($subtotalTransaksi > 0 && $jumlah > 0) {
+                $hargaSatuan = $subtotalTransaksi / $jumlah;
+            } elseif ($hargaVarian > 0) {
+                $hargaSatuan = $hargaVarian;
+            } elseif ($hargaProduk > 0) {
+                $hargaSatuan = $hargaProduk;
+            } else {
+                $hargaSatuan = 0;
+            }
+
+            $pendapatanBaris = $subtotalTransaksi > 0
+                ? $subtotalTransaksi
+                : ($hargaSatuan * $jumlah);
+
+            if (!isset($produkTeragregasi[$key])) {
+                $namaVarianMaster = trim((string)($detail['nama_varian_master'] ?? ''));
+                $namaVarian = $idVarian > 0
+                    ? ($namaVarianMaster !== '' ? $namaVarianMaster : ($namaVarianSnapshot !== '' ? $namaVarianSnapshot : 'Varian tidak diketahui'))
+                    : $namaVarianSnapshot;
+
+                $stok = $idVarian > 0
+                    ? (int)($detail['stok_varian'] ?? 0)
+                    : (int)($detail['stok_produk'] ?? 0);
+
+                $produkTeragregasi[$key] = [
+                    'id_produk' => $idProduk,
+                    'id_varian' => $idVarian > 0 ? $idVarian : null,
+                    'nama_produk' => (string)($detail['nama_produk'] ?? '-'),
+                    'nama_varian' => $namaVarian,
+                    'nama_kategori' => (string)($detail['nama_kategori'] ?? '-'),
+                    'stok' => $stok,
+                    'total_terjual' => 0,
+                    'total_pendapatan' => 0.0,
+                    'harga' => 0.0,
+                ];
+            }
+
+            $produkTeragregasi[$key]['total_terjual'] += $jumlah;
+            $produkTeragregasi[$key]['total_pendapatan'] += $pendapatanBaris;
+        }
+
+        $baris = array_values($produkTeragregasi);
+
+        foreach ($baris as &$rowProduk) {
+            $qty = (int)$rowProduk['total_terjual'];
+            $rowProduk['harga'] = $qty > 0
+                ? ((float)$rowProduk['total_pendapatan'] / $qty)
+                : 0;
+        }
+        unset($rowProduk);
+
+        usort($baris, function ($a, $b) {
+            $selisihTerjual = (int)$b['total_terjual'] <=> (int)$a['total_terjual'];
+            if ($selisihTerjual !== 0) {
+                return $selisihTerjual;
+            }
+            return (float)$b['total_pendapatan'] <=> (float)$a['total_pendapatan'];
+        });
 
         $totalUnit = 0;
         $totalOmzet = 0;
@@ -616,16 +660,18 @@ try {
         ];
 
         foreach ($baris as $i => $row) {
+            $namaProdukVarian = trim(
+                (string)($row['nama_produk'] ?? '-')
+                . (!empty($row['nama_varian']) ? ' - ' . (string)$row['nama_varian'] : '')
+            );
+
             $baris[$i] = [
                 (string)($i + 1),
-                trim(
-                    (string)($row['nama_produk'] ?? '-')
-                    . (!empty($row['nama_varian']) ? ' - ' . (string)$row['nama_varian'] : '')
-                ),
+                $namaProdukVarian,
                 (string)($row['nama_kategori'] ?? '-'),
                 ((float)($row['harga'] ?? 0) > 0)
                     ? pdfRupiah($row['harga'])
-                    : 'Belum diatur',
+                    : 'Belum terdeteksi',
                 number_format(
                     (int)($row['total_terjual'] ?? 0),
                     0,
