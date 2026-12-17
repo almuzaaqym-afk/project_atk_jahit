@@ -46,16 +46,61 @@ $query_produk = "
     SELECT
         p.id_produk,
         p.nama_produk,
-        p.harga,
-        p.stok,
+        COALESCE(dp.id_varian, 0) AS id_varian,
+        CASE
+            WHEN COALESCE(dp.id_varian, 0) > 0 THEN
+                COALESCE(
+                    pv.nama_varian,
+                    MAX(NULLIF(TRIM(dp.nama_varian), '')),
+                    'Varian tidak diketahui'
+                )
+            ELSE ''
+        END AS nama_varian,
+        p.stok AS stok_produk,
+        CASE
+            WHEN COALESCE(dp.id_varian, 0) > 0 THEN COALESCE(pv.stok, 0)
+            ELSE p.stok
+        END AS stok,
         k.nama_kategori,
         COALESCE(SUM(dp.jumlah), 0) AS total_terjual,
-        COALESCE(SUM(dp.subtotal), 0) AS total_pendapatan
+        ROUND(
+            SUM(
+                CASE
+                    WHEN COALESCE(dp.subtotal, 0) > 0 THEN dp.subtotal
+                    ELSE
+                        COALESCE(
+                            NULLIF(dp.harga, 0),
+                            NULLIF(pv.harga, 0),
+                            NULLIF(p.harga, 0),
+                            0
+                        ) * dp.jumlah
+                END
+            ),
+            2
+        ) AS total_pendapatan,
+        ROUND(
+            SUM(
+                CASE
+                    WHEN COALESCE(dp.subtotal, 0) > 0 THEN dp.subtotal
+                    ELSE
+                        COALESCE(
+                            NULLIF(dp.harga, 0),
+                            NULLIF(pv.harga, 0),
+                            NULLIF(p.harga, 0),
+                            0
+                        ) * dp.jumlah
+                END
+            ) / NULLIF(SUM(dp.jumlah), 0),
+            2
+        ) AS harga
     FROM detail_pesanan dp
     INNER JOIN pesanan ps
         ON dp.id_pesanan = ps.id_pesanan
     INNER JOIN produk p
         ON dp.id_produk = p.id_produk
+    LEFT JOIN produk_varian pv
+        ON dp.id_varian = pv.id_varian
+       AND dp.id_produk = pv.id_produk
     LEFT JOIN kategori k
         ON p.id_kategori = k.id_kategori
     WHERE DATE(ps.tanggal_pesanan) BETWEEN ? AND ?
@@ -63,8 +108,12 @@ $query_produk = "
     GROUP BY
         p.id_produk,
         p.nama_produk,
+        COALESCE(dp.id_varian, 0),
+        pv.nama_varian,
         p.harga,
         p.stok,
+        pv.harga,
+        pv.stok,
         k.nama_kategori
     ORDER BY
         total_terjual DESC,
@@ -453,6 +502,8 @@ foreach ($data_produk as $produk) {
                 font-size: 23px;
             }
         }
+        .harga-belum-diatur{display:inline-block;padding:4px 7px;border-radius:5px;background:#fff4d6;color:#8a6500;font-size:11px;font-weight:700;}
+        .laporan-varian-label{display:block;margin-top:4px;color:#627d98;font-size:11px;font-weight:500;line-height:1.45;overflow-wrap:anywhere;}
     </style>
 </head>
 
@@ -525,7 +576,7 @@ foreach ($data_produk as $produk) {
                 <!-- STATISTIK -->
                 <div class="laporan-stat">
                     <div class="laporan-stat-card">
-                        <span class="laporan-stat-label">Produk Terjual</span>
+                        <span class="laporan-stat-label">Produk / Varian Terjual</span>
                         <span class="laporan-stat-number">
                             <?= number_format($total_produk_terjual, 0, ',', '.'); ?>
                         </span>
@@ -561,6 +612,11 @@ foreach ($data_produk as $produk) {
                                             ENT_QUOTES,
                                             'UTF-8'
                                         ); ?>
+                                        <?php if (!empty($produk_terlaris['nama_varian'])): ?>
+                                            <small class="laporan-varian-label">
+                                                Varian: <?= htmlspecialchars($produk_terlaris['nama_varian'], ENT_QUOTES, 'UTF-8'); ?>
+                                            </small>
+                                        <?php endif; ?>
                                     </strong>
 
                                     <div class="produk-highlight-info">
@@ -585,6 +641,11 @@ foreach ($data_produk as $produk) {
                                             ENT_QUOTES,
                                             'UTF-8'
                                         ); ?>
+                                        <?php if (!empty($produk_pendapatan_terbesar['nama_varian'])): ?>
+                                            <small class="laporan-varian-label">
+                                                Varian: <?= htmlspecialchars($produk_pendapatan_terbesar['nama_varian'], ENT_QUOTES, 'UTF-8'); ?>
+                                            </small>
+                                        <?php endif; ?>
                                     </strong>
 
                                     <div class="produk-highlight-info">
@@ -607,7 +668,7 @@ foreach ($data_produk as $produk) {
                     <div class="laporan-card-header">
                         <h2>Ranking Produk Terlaris</h2>
                         <p>
-                            Produk berdasarkan jumlah penjualan pada periode yang dipilih.
+                            Produk dan masing-masing variannya berdasarkan jumlah penjualan pada periode yang dipilih.
                         </p>
                     </div>
 
@@ -618,7 +679,7 @@ foreach ($data_produk as $produk) {
                                     <th>No</th>
                                     <th>Produk</th>
                                     <th>Kategori</th>
-                                    <th>Harga</th>
+                                    <th>Harga Rata-rata Terjual</th>
                                     <th>Terjual</th>
                                     <th>Pendapatan</th>
                                     <th>Stok Saat Ini</th>
@@ -657,6 +718,11 @@ foreach ($data_produk as $produk) {
                                                         'UTF-8'
                                                     ); ?>
                                                 </strong>
+                                                <?php if (!empty($produk['nama_varian'])): ?>
+                                                    <small class="laporan-varian-label">
+                                                        Varian: <?= htmlspecialchars($produk['nama_varian'], ENT_QUOTES, 'UTF-8'); ?>
+                                                    </small>
+                                                <?php endif; ?>
                                             </td>
 
                                             <td>
@@ -670,12 +736,16 @@ foreach ($data_produk as $produk) {
                                             </td>
 
                                             <td>
-                                                Rp <?= number_format(
-                                                    $produk['harga'],
-                                                    0,
-                                                    ',',
-                                                    '.'
-                                                ); ?>
+                                                <?php if ((float)($produk['harga'] ?? 0) > 0): ?>
+                                                    Rp <?= number_format(
+                                                        (float)$produk['harga'],
+                                                        0,
+                                                        ',',
+                                                        '.'
+                                                    ); ?>
+                                                <?php else: ?>
+                                                    <span class="harga-belum-diatur">Belum diatur</span>
+                                                <?php endif; ?>
                                             </td>
 
                                             <td>

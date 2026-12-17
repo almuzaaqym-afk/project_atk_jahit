@@ -511,16 +511,58 @@ try {
             "SELECT
                 p.id_produk,
                 p.nama_produk,
-                p.harga,
-                p.stok,
+                COALESCE(dp.id_varian, 0) AS id_varian,
+                CASE
+                    WHEN COALESCE(dp.id_varian, 0) > 0 THEN
+                        COALESCE(
+                            pv.nama_varian,
+                            MAX(NULLIF(TRIM(dp.nama_varian), '')),
+                            'Varian tidak diketahui'
+                        )
+                    ELSE ''
+                END AS nama_varian,
+                CASE
+                    WHEN COALESCE(dp.id_varian, 0) > 0 THEN COALESCE(pv.stok, 0)
+                    ELSE p.stok
+                END AS stok,
                 k.nama_kategori,
                 COALESCE(SUM(dp.jumlah), 0) AS total_terjual,
-                COALESCE(SUM(dp.subtotal), 0) AS total_pendapatan
+                ROUND(
+                    SUM(
+                        CASE
+                            WHEN COALESCE(dp.subtotal, 0) > 0 THEN dp.subtotal
+                            ELSE COALESCE(
+                                NULLIF(dp.harga, 0),
+                                NULLIF(pv.harga, 0),
+                                NULLIF(p.harga, 0),
+                                0
+                            ) * dp.jumlah
+                        END
+                    ),
+                    2
+                ) AS total_pendapatan,
+                ROUND(
+                    SUM(
+                        CASE
+                            WHEN COALESCE(dp.subtotal, 0) > 0 THEN dp.subtotal
+                            ELSE COALESCE(
+                                NULLIF(dp.harga, 0),
+                                NULLIF(pv.harga, 0),
+                                NULLIF(p.harga, 0),
+                                0
+                            ) * dp.jumlah
+                        END
+                    ) / NULLIF(SUM(dp.jumlah), 0),
+                    2
+                ) AS harga
              FROM detail_pesanan dp
              INNER JOIN pesanan ps
                 ON dp.id_pesanan = ps.id_pesanan
              INNER JOIN produk p
                 ON dp.id_produk = p.id_produk
+             LEFT JOIN produk_varian pv
+                ON dp.id_varian = pv.id_varian
+               AND dp.id_produk = pv.id_produk
              LEFT JOIN kategori k
                 ON p.id_kategori = k.id_kategori
              WHERE DATE(ps.tanggal_pesanan) BETWEEN ? AND ?
@@ -528,8 +570,12 @@ try {
              GROUP BY
                 p.id_produk,
                 p.nama_produk,
+                COALESCE(dp.id_varian, 0),
+                pv.nama_varian,
                 p.harga,
                 p.stok,
+                pv.harga,
+                pv.stok,
                 k.nama_kategori
              ORDER BY total_terjual DESC, total_pendapatan DESC",
             $tanggal_mulai,
@@ -546,7 +592,7 @@ try {
 
         $ringkasan = [
             [
-                'Jumlah Produk Terjual',
+                'Jumlah Produk / Varian Terjual',
                 number_format(count($baris), 0, ',', '.')
             ],
             [
@@ -561,9 +607,9 @@ try {
 
         $kolom = [
             'Peringkat',
-            'Nama Produk',
+            'Produk / Varian',
             'Kategori',
-            'Harga',
+            'Harga Rata-rata Terjual',
             'Terjual',
             'Pendapatan',
             'Stok'
@@ -572,9 +618,14 @@ try {
         foreach ($baris as $i => $row) {
             $baris[$i] = [
                 (string)($i + 1),
-                (string)($row['nama_produk'] ?? '-'),
+                trim(
+                    (string)($row['nama_produk'] ?? '-')
+                    . (!empty($row['nama_varian']) ? ' - ' . (string)$row['nama_varian'] : '')
+                ),
                 (string)($row['nama_kategori'] ?? '-'),
-                pdfRupiah($row['harga'] ?? 0),
+                ((float)($row['harga'] ?? 0) > 0)
+                    ? pdfRupiah($row['harga'])
+                    : 'Belum diatur',
                 number_format(
                     (int)($row['total_terjual'] ?? 0),
                     0,
